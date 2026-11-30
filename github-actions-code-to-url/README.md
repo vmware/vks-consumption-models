@@ -53,7 +53,7 @@ sudo ./svc.sh status
 
 ### 2. Cluster  Authentication Configuration
 
-Depending on yoru target VKS version, select Option A (`VKS 3.7.0+` with native inline `StructuredAuthentication`) or Option B (`VKS 3.4.0-3.6.x` using custom ClusterClass and CAPI patches)
+Depending on your target VKS version, select Option A (`VKS 3.7.0+` with native inline `StructuredAuthentication`) or Option B (`VKS 3.4.0-3.6.x` using custom ClusterClass and CAPI patches)
 
 #### Option A: VKS 3.7.0+ (Native Inline `StructuredAuthentication` - Recommended): VKS 3.4.0 – 3.6.X (Legacy Custom ClusterClass & CAPI Patches)
 
