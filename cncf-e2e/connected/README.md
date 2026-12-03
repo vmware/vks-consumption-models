@@ -1,7 +1,7 @@
 # cncf-developer-stack-on-vcf
 Evolve VMware Cloud Foundation (VCF) from a pure infrastructure and Kubernetes-as-a-Service (K8s-aaS) offering into a comprehensive, developer-centric platform
 
-<img width="1173" height="647" alt="cncf_developer_stack_on_vks" src="https://github-vcf.devops.broadcom.net/user-attachments/assets/7666069c-e8f6-4ea5-bcb4-bd54ffe2dedc" />
+<img width="1173" height="647" alt="cncf_developer_stack_on_vks" src="https://github.com/user-attachments/assets/c26b85c6-4e44-41c9-84b6-8375e9765bbe" />
 
 
 
