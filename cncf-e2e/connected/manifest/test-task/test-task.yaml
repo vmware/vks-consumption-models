@@ -1,0 +1,13 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: hello-task
+  namespace: cicd
+spec:
+  steps:
+    - name: hello
+      image: alpine:3.20
+      script: |
+        #!/bin/sh
+        echo "Hello from Tekton!"
+        echo "Tekton Pipeline integration is working."

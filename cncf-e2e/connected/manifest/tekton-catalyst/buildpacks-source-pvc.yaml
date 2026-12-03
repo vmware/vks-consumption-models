@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: buildpacks-source-pvc
+  namespace: cicd
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: lab-gold-storage-policy-latebinding
+  resources:
+    requests:
+      storage: 1Gi

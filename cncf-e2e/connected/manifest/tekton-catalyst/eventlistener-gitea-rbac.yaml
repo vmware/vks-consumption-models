@@ -1,0 +1,69 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gitea-trigger-role
+  namespace: cicd
+rules:
+  - apiGroups: ["triggers.tekton.dev"]
+    resources:
+      - eventlisteners
+      - triggerbindings
+      - triggertemplates
+      - triggers
+      - interceptors
+    verbs:
+      - get
+      - list
+      - watch
+ 
+  - apiGroups: ["tekton.dev"]
+    resources:
+      - pipelineruns
+    verbs:
+      - create
+      - get
+      - list
+      - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gitea-trigger-rolebinding
+  namespace: cicd
+subjects:
+  - kind: ServiceAccount
+    name: gitea-trigger-sa
+    namespace: cicd
+roleRef:
+  kind: Role
+  name: gitea-trigger-role
+  apiGroup: rbac.authorization.k8s.io
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: gitea-trigger-cluster-role
+rules:
+  - apiGroups: ["triggers.tekton.dev"]
+    resources:
+      - clusterinterceptors
+      - clustertriggerbindings
+    verbs:
+      - get
+      - list
+      - watch
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: gitea-trigger-cluster-rolebinding
+subjects:
+  - kind: ServiceAccount
+    name: gitea-trigger-sa
+    namespace: cicd
+roleRef:
+  kind: ClusterRole
+  name: gitea-trigger-cluster-role
+  apiGroup: rbac.authorization.k8s.io

@@ -1,0 +1,95 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: git-clone-update
+  namespace: cicd
+
+spec:
+  description: Clone a Git repository
+
+  params:
+    - description: Git repository URL
+      name: url
+      type: string
+
+    - default: main
+      description: Git branch, tag, or commit
+      name: revision
+      type: string
+
+    - default: "true"
+      description: Delete existing workspace contents
+      name: deleteExisting
+      type: string
+
+  steps:
+    - computeResources: {}
+      image: alpine/git:latest
+      name: clone
+
+      script: |
+        #!/bin/sh
+
+        set -eu
+
+        WORKSPACE="$(workspaces.output.path)"
+
+        echo "========================================"
+        echo "Git Clone"
+        echo "========================================"
+
+        echo "Workspace: ${WORKSPACE}"
+        echo "Repository: $(params.url)"
+        echo "Revision:   $(params.revision)"
+
+        echo ""
+        echo "Cleaning workspace..."
+
+        rm -rf "${WORKSPACE}"/*
+        rm -rf "${WORKSPACE}"/.[!.]*
+        rm -rf "${WORKSPACE}"/..?*
+
+        echo "Cloning repository..."
+
+        git clone \
+          --branch "$(params.revision)" \
+          --depth 1 \
+          "$(params.url)" \
+          "${WORKSPACE}"
+
+        echo "========================================"
+        echo "Repository cloned successfully"
+        echo "========================================"
+
+        echo "Repository contents:"
+
+        ls -la "${WORKSPACE}"
+
+        echo ""
+        echo "========================================"
+        echo "Configuring Git safe.directory"
+        echo "========================================"
+
+        git config --global --add safe.directory "${WORKSPACE}"
+
+        echo "safe.directory configured:"
+        git config --global --get-all safe.directory
+
+        echo ""
+        echo "========================================"
+        echo "Git status"
+        echo "========================================"
+
+        cd "${WORKSPACE}"
+
+        git status
+
+        echo ""
+        echo "========================================"
+        echo "Git Clone Completed"
+        echo "========================================"
+
+  workspaces:
+    - description: Workspace where the Git repository will be cloned
+      name: output
+

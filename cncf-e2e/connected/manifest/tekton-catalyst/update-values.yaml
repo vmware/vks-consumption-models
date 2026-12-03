@@ -1,0 +1,497 @@
+apiVersion: tekton.dev/v1
+kind: Task
+
+metadata:
+  name: update-values
+  namespace: cicd
+
+spec:
+
+  description: >
+    Clone the Kubernetes manifests repository, update Helm values.yaml
+    with the newly built Harbor image repository, tag and digest,
+    commit the change, and push it back to the Gitea repository.
+
+  params:
+
+    - name: REPO_URL
+      type: string
+      description: Git repository URL containing the Helm manifests
+      default: http://10.12.90.62/admin/k8s-manifests.git
+
+    - name: IMAGE
+      type: string
+      description: Full container image including tag
+      default: lab25-harbor.lab25.sunfire.lab/cicd/travelportal:latest
+
+    - name: IMAGE_DIGEST
+      type: string
+      description: SHA256 digest of the pushed image
+
+    - name: VALUES_FILE
+      type: string
+      description: Helm values file relative to repository root
+      default: helm-charts/values.yaml
+
+    - name: GIT_BRANCH
+      type: string
+      description: Git branch
+      default: main
+
+    - name: COMMIT_MESSAGE
+      type: string
+      description: Git commit message
+      default: Update TravelPortal image
+
+  workspaces:
+
+    - name: source
+      description: Workspace used by this task
+
+  steps:
+
+    - name: update-and-push
+
+      image: alpine/git:latest
+
+      env:
+
+        - name: GIT_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: github-push-secret
+              key: username
+
+        - name: GIT_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: github-push-secret
+              key: token
+
+      script: |
+        #!/bin/sh
+        set -eu
+
+
+        WORKDIR="$(workspaces.source.path)"
+
+
+        echo "========================================"
+        echo "Update Helm values.yaml"
+        echo "========================================"
+
+        echo ""
+        echo "Workspace:"
+        echo "${WORKDIR}"
+
+        echo ""
+        echo "Repository:"
+        echo "$(params.REPO_URL)"
+
+        echo ""
+        echo "Branch:"
+        echo "$(params.GIT_BRANCH)"
+
+        echo ""
+        echo "Image:"
+        echo "$(params.IMAGE)"
+
+        echo ""
+        echo "Image digest:"
+        echo "$(params.IMAGE_DIGEST)"
+
+        echo ""
+        echo "Values file:"
+        echo "$(params.VALUES_FILE)"
+
+
+        # ----------------------------------------
+        # Clean workspace
+        # ----------------------------------------
+
+        echo ""
+        echo "========================================"
+        echo "Cleaning workspace"
+        echo "========================================"
+
+        rm -rf "${WORKDIR:?}"/*
+        rm -rf "${WORKDIR}"/.[!.]*
+        rm -rf "${WORKDIR}"/..?*
+
+
+        # ----------------------------------------
+        # Clone manifests repository
+        # ----------------------------------------
+
+        echo ""
+        echo "========================================"
+        echo "Cloning manifests repository"
+        echo "========================================"
+
+        git clone \
+          --branch "$(params.GIT_BRANCH)" \
+          "$(params.REPO_URL)" \
+          "${WORKDIR}"
+
+        echo ""
+        echo "Repository cloned successfully."
+
+
+        # ----------------------------------------
+        # Configure Git safe.directory
+        # ----------------------------------------
+
+        echo ""
+        echo "========================================"
+        echo "Configuring Git safe.directory"
+        echo "========================================"
+
+        git config --global --add safe.directory "${WORKDIR}"
+
+
+        # ----------------------------------------
+        # Enter repository
+        # ----------------------------------------
+
+        cd "${WORKDIR}"
+
+        echo ""
+        echo "========================================"
+        echo "Git repository"
+        echo "========================================"
+
+        git status
+
+        echo ""
+        echo "Current branch:"
+        git branch --show-current
+
+        echo ""
+        echo "Repository remote:"
+        git remote -v
+
+        echo ""
+        echo "Repository contents:"
+        ls -la
+
+
+        # ----------------------------------------
+        # Check values.yaml
+        # ----------------------------------------
+
+        VALUES_FILE="${WORKDIR}/$(params.VALUES_FILE)"
+
+        echo ""
+        echo "========================================"
+        echo "Checking values.yaml"
+        echo "========================================"
+
+        if [ ! -f "${VALUES_FILE}" ]; then
+
+          echo "ERROR: values.yaml not found:"
+          echo "${VALUES_FILE}"
+
+          echo ""
+          echo "Searching for values.yaml..."
+
+          find "${WORKDIR}" \
+            -type f \
+            -name "values.yaml" \
+            -print
+
+          exit 1
+
+        fi
+
+
+        echo ""
+        echo "Current values.yaml:"
+        echo "----------------------------------------"
+
+        cat "${VALUES_FILE}"
+
+        echo "----------------------------------------"
+
+
+        # ----------------------------------------
+        # Extract image repository, tag and digest
+        # ----------------------------------------
+
+        IMAGE="$(params.IMAGE)"
+
+        IMAGE_REPOSITORY="${IMAGE%:*}"
+
+        IMAGE_TAG="${IMAGE##*:}"
+
+        IMAGE_DIGEST="$(params.IMAGE_DIGEST)"
+
+
+        echo ""
+        echo "========================================"
+        echo "Image information"
+        echo "========================================"
+
+        echo ""
+        echo "Full image:"
+        echo "${IMAGE}"
+
+        echo ""
+        echo "Image repository:"
+        echo "${IMAGE_REPOSITORY}"
+
+        echo ""
+        echo "Image tag:"
+        echo "${IMAGE_TAG}"
+
+        echo ""
+        echo "Image digest:"
+        echo "${IMAGE_DIGEST}"
+
+
+        # ----------------------------------------
+        # Validate image
+        # ----------------------------------------
+
+        if [ -z "${IMAGE}" ]; then
+
+          echo "ERROR: IMAGE parameter is empty."
+
+          exit 1
+
+        fi
+
+
+        # ----------------------------------------
+        # Validate digest
+        # ----------------------------------------
+
+        echo ""
+        echo "========================================"
+        echo "Validating image digest"
+        echo "========================================"
+
+        case "${IMAGE_DIGEST}" in
+
+          sha256:*)
+            echo "Valid SHA256 digest."
+            ;;
+
+          *)
+            echo "ERROR: IMAGE_DIGEST does not start with sha256:"
+            echo "${IMAGE_DIGEST}"
+            exit 1
+            ;;
+
+        esac
+
+
+        # ----------------------------------------
+        # Update image repository
+        # ----------------------------------------
+
+        echo ""
+        echo "========================================"
+        echo "Updating image repository"
+        echo "========================================"
+
+        sed -i \
+          "/^image:/,/^env:/ s|^  repository:.*|  repository: ${IMAGE_REPOSITORY}|" \
+          "${VALUES_FILE}"
+
+
+        # ----------------------------------------
+        # Update image tag
+        # ----------------------------------------
+
+        echo ""
+        echo "Updating image tag"
+
+        sed -i \
+          "/^image:/,/^env:/ s|^  tag:.*|  tag: \"${IMAGE_TAG}\"|" \
+          "${VALUES_FILE}"
+
+
+        # ----------------------------------------
+        # Update image digest
+        # ----------------------------------------
+
+        echo ""
+        echo "Updating image digest"
+
+        sed -i \
+          "/^image:/,/^env:/ s|^  digest:.*|  digest: \"${IMAGE_DIGEST}\"|" \
+          "${VALUES_FILE}"
+
+
+        # ----------------------------------------
+        # Display updated values.yaml
+        # ----------------------------------------
+
+        echo ""
+        echo "========================================"
+        echo "Updated values.yaml"
+        echo "========================================"
+
+        cat "${VALUES_FILE}"
+
+        echo "----------------------------------------"
+
+
+        # ----------------------------------------
+        # Configure Git
+        # ----------------------------------------
+
+        echo ""
+        echo "========================================"
+        echo "Configuring Git"
+        echo "========================================"
+
+        git config user.name "Tekton CI"
+
+        git config user.email "tekton-ci@local"
+
+        git config --global --add safe.directory "${WORKDIR}"
+
+
+        # ----------------------------------------
+        # Configure authenticated Git remote
+        # ----------------------------------------
+
+        echo ""
+        echo "========================================"
+        echo "Configuring Gitea authentication"
+        echo "========================================"
+
+        AUTH_REPO_URL="$(params.REPO_URL)"
+
+        AUTH_REPO_URL="${AUTH_REPO_URL#http://}"
+
+        AUTH_REPO_URL="${AUTH_REPO_URL#https://}"
+
+        git remote set-url origin \
+          "http://${GIT_USERNAME}:${GIT_TOKEN}@${AUTH_REPO_URL}"
+
+        echo "Authenticated Git remote configured."
+
+
+        # ----------------------------------------
+        # Git diff
+        # ----------------------------------------
+
+        echo ""
+        echo "========================================"
+        echo "Git diff"
+        echo "========================================"
+
+        git diff -- "$(params.VALUES_FILE)"
+
+
+        # ----------------------------------------
+        # Check for changes
+        # ----------------------------------------
+
+        echo ""
+        echo "========================================"
+        echo "Checking for changes"
+        echo "========================================"
+
+        if git diff --quiet -- "$(params.VALUES_FILE)"; then
+
+          echo "No changes detected in values.yaml."
+
+          echo "Nothing to commit."
+
+          exit 0
+
+        fi
+
+        echo "Changes detected."
+
+
+        # ----------------------------------------
+        # Git add
+        # ----------------------------------------
+
+        echo ""
+        echo "========================================"
+        echo "Git add"
+        echo "========================================"
+
+        git add "$(params.VALUES_FILE)"
+
+        git status
+
+
+        # ----------------------------------------
+        # Git commit
+        # ----------------------------------------
+
+        echo ""
+        echo "========================================"
+        echo "Git commit"
+        echo "========================================"
+
+        git commit \
+          -m "$(params.COMMIT_MESSAGE): ${IMAGE}"
+
+
+        # ----------------------------------------
+        # Fetch latest remote branch
+        # ----------------------------------------
+
+        echo ""
+        echo "========================================"
+        echo "Fetching latest remote branch"
+        echo "========================================"
+
+        git fetch origin "$(params.GIT_BRANCH)"
+
+
+        # ----------------------------------------
+        # Rebase local commit on latest remote
+        # ----------------------------------------
+
+        echo ""
+        echo "========================================"
+        echo "Rebasing on latest remote branch"
+        echo "========================================"
+
+        git rebase "origin/$(params.GIT_BRANCH)"
+
+
+        # ----------------------------------------
+        # Git push
+        # ----------------------------------------
+
+        echo ""
+        echo "========================================"
+        echo "Git push"
+        echo "========================================"
+
+        git push origin "$(params.GIT_BRANCH)"
+
+
+        # ----------------------------------------
+        # Final status
+        # ----------------------------------------
+
+        echo ""
+        echo "========================================"
+        echo "SUCCESS"
+        echo "========================================"
+
+        echo "Helm values.yaml updated."
+
+        echo "Git commit created."
+
+        echo "Changes pushed to:"
+        echo "$(params.REPO_URL)"
+
+        echo ""
+        echo "Updated image:"
+        echo "${IMAGE}"
+
+        echo ""
+        echo "Updated digest:"
+        echo "${IMAGE_DIGEST}"
+

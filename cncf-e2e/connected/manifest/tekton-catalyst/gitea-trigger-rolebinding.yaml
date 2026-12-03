@@ -1,0 +1,13 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gitea-trigger-rolebinding
+  namespace: cicd
+subjects:
+  - kind: ServiceAccount
+    name: github-trigger-sa
+    namespace: cicd
+roleRef:
+  kind: Role
+  name: github-trigger-role
+  apiGroup: rbac.authorization.k8s.io

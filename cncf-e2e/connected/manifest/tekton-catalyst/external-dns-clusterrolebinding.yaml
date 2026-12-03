@@ -1,0 +1,12 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: external-dns-tanzu-system-service-discovery-cluster-role-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: external-dns-tanzu-system-service-discovery-cluster-role
+subjects:
+  - kind: ServiceAccount
+    name: external-dns
+    namespace: tanzu-system-service-discovery

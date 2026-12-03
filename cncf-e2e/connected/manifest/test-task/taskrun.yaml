@@ -1,0 +1,8 @@
+apiVersion: tekton.dev/v1
+kind: TaskRun
+metadata:
+  name: hello-taskrun
+  namespace: cicd
+spec:
+  taskRef:
+    name: hello-task

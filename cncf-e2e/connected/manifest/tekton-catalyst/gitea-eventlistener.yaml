@@ -1,0 +1,29 @@
+apiVersion: triggers.tekton.dev/v1beta1
+kind: EventListener
+metadata:
+  name: travelportal-gitea-listener
+  namespace: cicd
+
+spec:
+  serviceAccountName: travelportal-eventlistener
+  triggers:
+    - name: gitea-push
+
+      interceptors:
+        - ref:
+            name: cel
+          params:
+            - name: filter
+              value: >
+                body.ref == 'refs/heads/main'
+
+            - name: overlays
+              value:
+                - key: revision
+                  expression: "body.ref.split('/').slice(2).join('/')"
+
+      bindings:
+        - ref: travelportal-gitea-binding
+
+      template:
+        ref: travelportal-gitea-template

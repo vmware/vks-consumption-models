@@ -1,0 +1,38 @@
+apiVersion: triggers.tekton.dev/v1beta1
+kind: EventListener
+metadata:
+  name: travelportal-gitea-listener
+  namespace: cicd
+spec:
+  serviceAccountName: gitea-trigger-sa
+  triggers:
+    - name: travelportal-push
+      interceptors:
+        - ref:
+            name: github
+            kind: ClusterInterceptor
+            apiVersion: triggers.tekton.dev
+          params:
+            - name: secretRef
+              value:
+                secretName: gitea-webhook-secret
+                secretKey: secretToken
+ 
+            - name: eventTypes
+              value:
+                - push
+ 
+        - ref:
+            name: cel
+            kind: ClusterInterceptor
+            apiVersion: triggers.tekton.dev
+          params:
+            - name: filter
+              value: >-
+                body.ref == 'refs/heads/main'
+ 
+      bindings:
+        - ref: travelportal-gitea-binding
+ 
+      template:
+        ref: travelportal-gitea-template

@@ -1,0 +1,177 @@
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: travelportal-pipeline-values-update
+  namespace: cicd
+spec:
+  params:
+    - name: REPO_URL
+      type: string
+      default: http://10.12.90.62/admin/travelPortal-test-buildpack.git 
+    - name: MANIFEST_REPO_URL
+      type: string
+      default: http://10.12.90.62/admin/k8s-manifests.git
+    - name: REVISION
+      type: string
+      default: main
+    - name: IMAGE
+      type: string
+      default: lab25-harbor.lab25.sunfire.lab/cicd/travelportal:latest
+    - name: BUILDER_IMAGE
+      type: string
+      default: paketobuildpacks/builder-jammy-base
+
+  workspaces:
+    - name: source
+    - name: dockerconfig
+    - name: cosign-key
+   # - name: sbom
+   # - name: git-credentials
+
+  tasks:
+
+    # ----------------------------------------
+    # 1. Clone GitHub repository
+    # ----------------------------------------
+    - name: clone
+      taskRef:
+        name: git-clone-update
+      params:
+        - name: url
+          value: "$(params.REPO_URL)"
+        - name: revision
+          value: "$(params.REVISION)"
+        - name: deleteExisting
+          value: "true"
+      workspaces:
+        - name: output
+          workspace: source
+
+    # ----------------------------------------
+    # 2. Detect BuildKit vs Buildpacks
+    # ----------------------------------------
+    - name: detect
+      runAfter:
+        - clone
+      taskRef:
+        name: detect-build-type
+      workspaces:
+        - name: source
+          workspace: source
+
+    # ----------------------------------------
+    # 3. Build using BuildKit
+    # ----------------------------------------
+    - name: buildkit
+      runAfter:
+        - detect
+      when:
+        - input: "$(tasks.detect.results.BUILD_TYPE)"
+          operator: in
+          values:
+            - buildkit
+      taskRef:
+        name: buildkit-build
+      params:
+        - name: IMAGE
+          value: "$(params.IMAGE)"
+        - name: DOCKERFILE
+          value: Dockerfile
+        - name: CONTEXT
+          value: "."
+      workspaces:
+        - name: source
+          workspace: source
+        - name: dockerconfig
+          workspace: dockerconfig
+
+    # ----------------------------------------
+    # 4. Build using Buildpacks
+    # ----------------------------------------
+    - name: buildpack
+      runAfter:
+        - detect
+      when:
+        - input: "$(tasks.detect.results.BUILD_TYPE)"
+          operator: in
+          values:
+            - buildpack
+      taskRef:
+        name: buildpacks-phases
+      params:
+        - name: CNB_BUILDER_IMAGE
+          value: "$(params.BUILDER_IMAGE)"
+        - name: APP_IMAGE
+          value: "$(params.IMAGE)"
+        - name: SOURCE_SUBPATH
+          value: ""
+        - name: CNB_ENV_VARS
+          value:
+            - "BPE_DEFAULT_TODO_PORT=7540"
+            - "BPE_DEFAULT_TODO_DBFILE=scheduler.db"
+            - "BP_KEEP_FILES=web/*"
+      workspaces:
+        - name: source
+          workspace: source
+        - name: dockerconfig
+          workspace: dockerconfig
+
+
+
+    # ----------------------------------------
+    # 5. Generate SBOM + Sign
+    # ----------------------------------------
+    - name: sign
+      runAfter:
+        - buildkit
+        - buildpack
+      taskRef:
+        name: sign-image
+      params:
+        - name: IMAGE
+          value: "$(params.IMAGE)"
+      workspaces:
+        - name: dockerconfig
+          workspace: dockerconfig
+        - name: cosign
+          workspace: cosign-key
+#        - name: output
+#          workspace: sbom
+        - name: source
+          workspace: source
+
+    # ----------------------------------------
+    # 6. Update values.yaml and push to Git
+    # ----------------------------------------
+    - name: update-values
+      runAfter:
+        - sign
+      taskRef:
+        name: update-values
+      params:
+        - name: REPO_URL
+          value: "$(params.MANIFEST_REPO_URL)"
+
+        - name: IMAGE
+          value: "$(params.IMAGE)"
+
+        - name: IMAGE_DIGEST
+          value: $(tasks.sign.results.IMAGE_DIGEST)
+
+        - name: VALUES_FILE
+          value: "helm-charts/values.yaml"         
+
+        - name: GIT_BRANCH
+          value: "$(params.REVISION)"
+
+        - name: COMMIT_MESSAGE
+          value: "Update TravelPortal image"
+
+      workspaces:
+        - name: source
+          workspace: source
+
+       # - name: git-credentials
+       #   workspace: git-credentials
+
+

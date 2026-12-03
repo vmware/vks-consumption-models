@@ -1,0 +1,47 @@
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: travelportal-build-
+  namespace: cicd
+spec:
+  pipelineRef:
+    name: travelportal-pipeline-values-update
+  params:
+    - name: REPO_URL
+      value: http://10.12.90.62/admin/TravelPortal-lab10.git
+    - name: REVISION
+      value: main
+    - name: IMAGE
+      value: lab25-harbor.lab25.sunfire.lab/cicd/travelportal:latest
+    - name: BUILDER_IMAGE
+      value: paketobuildpacks/builder-jammy-base
+  workspaces:
+    - name: source
+      persistentVolumeClaim:
+        claimName: buildpacks-source-pvc
+    - name: dockerconfig
+      secret:
+        secretName: harbor-registry-secret
+    - name: cosign-key
+      secret:
+        secretName: cosign-key
+    - name: sbom
+      volumeClaimTemplate:
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          storageClassName: lab-gold-storage-policy
+          resources:
+            requests:
+              storage: 5Gi
+   # - name: git-credentials
+   #   secret:
+   #     secretName: github-push-secret
+
+  taskRunSpecs:
+    - pipelineTaskName: buildkit
+      podTemplate:
+        volumes:
+          - name: harbor-ca
+            configMap:
+              name: harbor-ca-cert

@@ -1,0 +1,71 @@
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerTemplate
+metadata:
+  name: travelportal-gitea-template
+  namespace: cicd
+
+spec:
+  params:
+    - name: revision
+
+  resourcetemplates:
+    - apiVersion: tekton.dev/v1
+      kind: PipelineRun
+
+      metadata:
+        generateName: travelportal-webhook-
+
+      spec:
+        pipelineRef:
+          name: travelportal-pipeline-values-update
+
+        params:
+          - name: REPO_URL
+            value: http://10.11.92.2:30080/admin/new-repo-travel-portal.git
+
+          - name: REVISION
+            value: $(tt.params.revision)
+
+          - name: IMAGE
+            value: lab25-harbor.lab25.sunfire.lab/cicd/travelportal:latest
+
+          - name: BUILDER_IMAGE
+            value: paketobuildpacks/builder-jammy-base
+
+        taskRunSpecs:
+          - pipelineTaskName: buildkit
+            podTemplate:
+              volumes:
+                - name: harbor-ca
+                  configMap:
+                    name: harbor-ca-cert
+
+        taskRunTemplate:
+          serviceAccountName: default
+
+        timeouts:
+          pipeline: 1h0m0s
+
+        workspaces:
+          - name: source
+            persistentVolumeClaim:
+              claimName: buildpacks-source-pvc
+
+          - name: dockerconfig
+            secret:
+              secretName: harbor-registry-secret
+
+          - name: cosign-key
+            secret:
+              secretName: cosign-key
+
+          - name: sbom
+            volumeClaimTemplate:
+              metadata: {}
+              spec:
+                accessModes:
+                  - ReadWriteOnce
+                resources:
+                  requests:
+                    storage: 5Gi
+                storageClassName: lab-gold-storage-policy

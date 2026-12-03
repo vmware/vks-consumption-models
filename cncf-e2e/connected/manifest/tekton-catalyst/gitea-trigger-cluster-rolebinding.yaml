@@ -1,0 +1,12 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: gitea-trigger-cluster-rolebinding
+subjects:
+  - kind: ServiceAccount
+    name: gitea-trigger-sa
+    namespace: cicd
+roleRef:
+  kind: ClusterRole
+  name: gitea-trigger-cluster-role
+  apiGroup: rbac.authorization.k8s.io
