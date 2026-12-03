@@ -1,0 +1,9 @@
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerBinding
+metadata:
+  name: travelportal-gitea-binding
+  namespace: cicd
+spec:
+  params:
+    - name: revision
+      value: $(body.ref)

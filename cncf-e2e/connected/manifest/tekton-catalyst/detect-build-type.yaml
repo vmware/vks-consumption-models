@@ -1,0 +1,44 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: detect-build-type
+  namespace: cicd
+
+spec:
+
+  workspaces:
+    - name: source
+
+  results:
+    - name: BUILD_TYPE
+      description: buildkit or buildpack
+
+  steps:
+
+    - name: detect
+      image: alpine:3.20
+
+      script: |
+        #!/bin/sh
+        set -eu
+
+        echo "Checking source repository..."
+
+        cd "$(workspaces.source.path)"
+
+        if [ -f Dockerfile ]; then
+
+          echo "Dockerfile found."
+          echo "Using BuildKit."
+
+          printf "buildkit" > "$(results.BUILD_TYPE.path)"
+
+        else
+
+          echo "Dockerfile not found."
+          echo "Using Buildpacks."
+
+          printf "buildpack" > "$(results.BUILD_TYPE.path)"
+
+        fi
+

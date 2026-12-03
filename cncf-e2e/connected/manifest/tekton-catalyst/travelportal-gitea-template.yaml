@@ -1,0 +1,69 @@
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerTemplate
+metadata:
+  name: travelportal-gitea-template
+  namespace: cicd
+spec:
+  params:
+    - name: REPO_URL
+      description: Git repository URL
+ 
+    - name: REVISION
+      description: Git branch
+      default: main
+ 
+    - name: COMMIT_MESSAGE
+      description: Git commit message
+      default: "GitHub push - TravelPortal build"
+ 
+    - name: COMMIT_SHA
+      description: Git commit SHA
+ 
+  resourcetemplates:
+    - apiVersion: tekton.dev/v1
+      kind: PipelineRun
+      metadata:
+        generateName: travelportal-build-
+      spec:
+        pipelineRef:
+          name: travelportal-pipeline-values-update
+ 
+        params:
+          - name: REPO_URL
+            value: $(tt.params.REPO_URL)
+ 
+          - name: REVISION
+            value: $(tt.params.REVISION)
+ 
+          - name: IMAGE
+            value: lab25-harbor.lab25.sunfire.lab/cicd/travelportal:latest
+ 
+          - name: BUILDER_IMAGE
+            value: paketobuildpacks/builder-jammy-base
+ 
+        taskRunTemplate:
+          serviceAccountName: default
+ 
+        taskRunSpecs:
+          - pipelineTaskName: buildkit
+            podTemplate:
+              volumes:
+                - name: harbor-ca
+                  configMap:
+                    name: harbor-ca-cert
+ 
+        timeouts:
+          pipeline: 1h0m0s
+ 
+        workspaces:
+          - name: source
+            persistentVolumeClaim:
+              claimName: buildpacks-source-pvc
+ 
+          - name: dockerconfig
+            secret:
+              secretName: harbor-registry-secret
+ 
+          - name: cosign-key
+            secret:
+              secretName: cosign-key

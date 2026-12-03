@@ -1,0 +1,240 @@
+apiVersion: tekton.dev/v1
+kind: Task
+
+metadata:
+  name: sign-image
+  namespace: cicd
+
+spec:
+
+  params:
+    - name: IMAGE
+      type: string
+
+  results:
+    - name: IMAGE_DIGEST
+      description: Digest of the image that was signed
+      type: string
+
+  steps:
+
+    # ============================================================
+    # STEP 1 - Generate SBOM
+    # ============================================================
+
+    - name: sbom
+      image: anchore/syft:latest
+      computeResources: {}
+
+      env:
+        - name: DOCKER_CONFIG
+          value: $(workspaces.dockerconfig.path)
+
+        - name: SYFT_REGISTRY_INSECURE_SKIP_TLS_VERIFY
+          value: "true"
+
+      command:
+        - /syft
+
+      args:
+        - scan
+        - $(params.IMAGE)
+        - "-o"
+        - spdx-json=$(workspaces.source.path)/sbom.spdx.json
+
+
+    # ============================================================
+    # STEP 2 - Cosign image
+    # ============================================================
+
+    - name: sign
+      image: ghcr.io/sigstore/cosign/cosign:v2.4.1
+      computeResources: {}
+
+      env:
+        - name: DOCKER_CONFIG
+          value: $(workspaces.dockerconfig.path)
+
+        - name: COSIGN_INSECURE_IGNORE_SCT
+          value: "true"
+
+        - name: COSIGN_REGISTRY_REFERRERS_MODE
+          value: legacy
+
+        - name: COSIGN_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: cosign-password
+              key: password
+
+        - name: REGISTRY_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: harbor-credentials
+              key: username
+
+        - name: REGISTRY_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: harbor-credentials
+              key: password
+
+      command:
+        - /ko-app/cosign
+
+      args:
+        - sign
+        - --yes
+        - --allow-insecure-registry
+        - --registry-username=$(REGISTRY_USERNAME)
+        - --registry-password=$(REGISTRY_PASSWORD)
+        - --key
+        - $(workspaces.cosign.path)/cosign.key
+        - $(params.IMAGE)
+
+
+    # ============================================================
+    # STEP 3 - Attach SBOM attestation
+    # ============================================================
+
+    - name: attest-sbom
+      image: ghcr.io/sigstore/cosign/cosign:v2.4.1
+      computeResources: {}
+
+      env:
+        - name: DOCKER_CONFIG
+          value: $(workspaces.dockerconfig.path)
+
+        - name: COSIGN_INSECURE_IGNORE_SCT
+          value: "true"
+
+        - name: COSIGN_REGISTRY_REFERRERS_MODE
+          value: legacy
+
+        - name: COSIGN_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: cosign-password
+              key: password
+
+        - name: REGISTRY_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: harbor-credentials
+              key: username
+
+        - name: REGISTRY_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: harbor-credentials
+              key: password
+
+      command:
+        - /ko-app/cosign
+
+      args:
+        - attest
+        - --yes
+        - --allow-insecure-registry
+        - --registry-username=$(REGISTRY_USERNAME)
+        - --registry-password=$(REGISTRY_PASSWORD)
+        - --key
+        - $(workspaces.cosign.path)/cosign.key
+        - --type
+        - spdxjson
+        - --predicate
+        - $(workspaces.source.path)/sbom.spdx.json
+        - $(params.IMAGE)
+
+
+    # ============================================================
+    # STEP 4 - Read common image digest
+    #
+    # BuildKit OR Buildpacks creates:
+    #
+    #   $(workspaces.source.path)/image-digest
+    #
+    # This step reads the same file regardless of
+    # which build method was used.
+    # ============================================================
+
+    - name: image-digest
+      image: alpine:3.20
+      computeResources: {}
+
+      script: |
+        #!/bin/sh
+
+        set -eu
+
+        echo "======================================"
+        echo "Reading image digest"
+        echo "======================================"
+
+        DIGEST_FILE="$(workspaces.source.path)/image-digest"
+
+        echo "Digest file:"
+        echo "${DIGEST_FILE}"
+
+        echo ""
+        echo "Checking digest file..."
+
+        if [ ! -f "${DIGEST_FILE}" ]; then
+          echo "ERROR: Image digest file not found:"
+          echo "${DIGEST_FILE}"
+          exit 1
+        fi
+
+        IMAGE_DIGEST="$(cat "${DIGEST_FILE}")"
+
+        echo ""
+        echo "Image digest:"
+        echo "${IMAGE_DIGEST}"
+
+        # Remove accidental whitespace/newline
+        IMAGE_DIGEST="$(echo "${IMAGE_DIGEST}" | tr -d '[:space:]')"
+
+        echo ""
+        echo "Cleaned image digest:"
+        echo "${IMAGE_DIGEST}"
+
+        # Validate digest
+        case "${IMAGE_DIGEST}" in
+          sha256:*)
+            echo ""
+            echo "Valid SHA256 digest."
+            ;;
+          *)
+            echo ""
+            echo "ERROR: Invalid image digest:"
+            echo "${IMAGE_DIGEST}"
+            exit 1
+            ;;
+        esac
+
+        # Write Tekton result
+        printf '%s' "${IMAGE_DIGEST}" > "$(results.IMAGE_DIGEST.path)"
+
+        echo ""
+        echo "======================================"
+        echo "Tekton IMAGE_DIGEST result"
+        echo "======================================"
+
+        cat "$(results.IMAGE_DIGEST.path)"
+
+
+  # ==============================================================
+  # WORKSPACES
+  # ==============================================================
+
+  workspaces:
+
+    - name: dockerconfig
+
+    - name: cosign
+
+#    - name: output
+
+    - name: source
+
+

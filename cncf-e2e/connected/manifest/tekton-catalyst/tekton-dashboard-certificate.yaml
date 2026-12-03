@@ -1,0 +1,12 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: tekton-dashboard-cert
+  namespace: tekton-pipelines
+spec:
+  secretName: tekton-dashboard-tls-cert        # Secret created by cert-manager
+  issuerRef:
+    name: letsencrypt-prod
+    kind: ClusterIssuer
+  dnsNames:
+    - tekton.k8slabs.com

@@ -1,0 +1,149 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: buildkit-build
+  namespace: cicd
+spec:
+  params:
+    - name: IMAGE
+      type: string
+    - name: DOCKERFILE
+      type: string
+      default: Dockerfile
+    - name: CONTEXT
+      type: string
+      default: .
+  results:
+    - name: IMAGE_DIGEST
+      description: Digest of the pushed image
+      type: string
+  workspaces:
+    - name: source
+    - name: dockerconfig
+  steps:
+    - name: build
+      image: moby/buildkit:latest
+      env:
+        - name: DOCKER_CONFIG
+          value: $(workspaces.dockerconfig.path)
+      securityContext:
+        privileged: true
+      script: |
+        #!/bin/sh
+        set -eu
+        echo "======================================"
+        echo "Starting BuildKit build"
+        echo "======================================"
+        echo "IMAGE:"
+        echo "$(params.IMAGE)"
+        echo "DOCKERFILE:"
+        echo "$(params.DOCKERFILE)"
+        echo "CONTEXT:"
+        echo "$(params.CONTEXT)"
+        echo "Checking Dockerfile..."
+        test -f "$(workspaces.source.path)/$(params.DOCKERFILE)"
+        echo "Dockerfile found."
+
+        # Fetch and trust Harbor CA cert
+        apk add --no-cache openssl ca-certificates 2>/dev/null || true
+        openssl s_client -connect lab25-harbor.lab25.sunfire.lab:443 \
+          -showcerts </dev/null 2>/dev/null \
+          | awk '/BEGIN CERTIFICATE/,/END CERTIFICATE/' \
+          > /usr/local/share/ca-certificates/harbor-ca.crt
+        update-ca-certificates 2>/dev/null || true
+
+        # Create docker config with Harbor credentials
+        mkdir -p /tmp/dockerconfig
+        HARBOR_AUTH=$(echo -n "admin:VMware1!" | base64 | tr -d '\n')
+        cat > /tmp/dockerconfig/config.json <<EOF
+        {
+          "auths": {
+            "lab25-harbor.lab25.sunfire.lab": {
+              "auth": "${HARBOR_AUTH}"
+            }
+          }
+        }
+        EOF
+        export DOCKER_CONFIG=/tmp/dockerconfig
+        cd "$(workspaces.source.path)"
+        echo "Creating BuildKit configuration..."
+        cat > /tmp/buildkitd.toml <<EOF
+        [registry."lab25-harbor.lab25.sunfire.lab"]
+          insecure = true
+        EOF
+
+        echo "BuildKit configuration:"
+        cat /tmp/buildkitd.toml
+        echo "Starting BuildKit..."
+
+        #BUILDKITD_FLAGS="--config /tmp/buildkitd.toml" buildctl-daemonless.sh build \
+        #  --frontend dockerfile.v0 \
+        #  --local context="$(workspaces.source.path)/$(params.CONTEXT)" \
+        #  --local dockerfile="$(workspaces.source.path)" \
+        #  --opt filename="$(params.DOCKERFILE)" \
+        #  --output type=image,name="$(params.IMAGE)",push=true,name-canonical=true,registry.insecure=true
+        #echo "BuildKit build completed."
+
+
+        BUILDKITD_FLAGS="--config /tmp/buildkitd.toml" buildctl-daemonless.sh build \
+          --frontend dockerfile.v0 \
+          --local context="$(workspaces.source.path)/$(params.CONTEXT)" \
+          --local dockerfile="$(workspaces.source.path)" \
+          --opt filename="$(params.DOCKERFILE)" \
+          --output type=image,name="$(params.IMAGE)",push=true,name-canonical=true,registry.insecure=true \
+          --metadata-file=/tmp/build-metadata.json
+
+        echo "BuildKit build completed."
+
+        echo ""
+        echo "======================================"
+        echo "BuildKit metadata"
+        echo "======================================"
+
+        cat /tmp/build-metadata.json
+
+        echo ""
+        echo "======================================"
+        echo "Extracting image digest"
+        echo "======================================"
+
+        IMAGE_DIGEST=$(grep '"containerimage.digest"' /tmp/build-metadata.json \
+          | sed 's/.*"containerimage.digest"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/')
+
+        echo "IMAGE_DIGEST:"
+        echo "${IMAGE_DIGEST}"
+
+        if [ -z "${IMAGE_DIGEST}" ]; then
+          echo "ERROR: BuildKit did not return image digest"
+          exit 1
+        fi
+
+        case "${IMAGE_DIGEST}" in
+          sha256:*)
+            echo "Valid SHA256 digest."
+            ;;
+          *)
+            echo "ERROR: Invalid digest:"
+            echo "${IMAGE_DIGEST}"
+            exit 1
+            ;;
+        esac
+
+        echo ""
+        echo "======================================"
+        echo "Writing Tekton IMAGE_DIGEST result"
+        echo "======================================"
+
+        printf '%s' "${IMAGE_DIGEST}" > "$(results.IMAGE_DIGEST.path)"
+
+        printf '%s' "${IMAGE_DIGEST}" > "$(workspaces.source.path)/image-digest"
+
+        echo "Tekton result:"
+        cat "$(results.IMAGE_DIGEST.path)"
+
+        echo "Common image digest file:"
+        cat "$(workspaces.source.path)/image-digest"
+
+
+
+

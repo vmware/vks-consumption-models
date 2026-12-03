@@ -1,0 +1,40 @@
+deployment:
+  args:
+    - --source=service
+    - --source=ingress
+    - --source=gateway-httproute            # Enables ExternalDNS to watch Gateway API resources
+    - --registry=txt
+    - --txt-owner-id=vks-external-dns
+    - --domain-filter=lab10.k8slabs.com    # Restricts DNS record management to the specified domain.
+    - --provider=cloudflare
+
+  env:
+    - name: CF_API_TOKEN
+      valueFrom:
+        secretKeyRef:
+          name: external-dns-cloudflare
+          key: api-token
+
+  resources:
+    limits:
+      cpu: ""
+      memory: ""
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
+namespace: tanzu-system-service-discovery
+
+nsLimitRange:
+  defaultLimits:
+    cpu: ""
+    memory: ""
+  defaultRequests:
+    cpu: 100m
+    memory: 128Mi
+
+priorityClassName: ""
+
+tlsConfig:
+  ca_crt: ""
+  tls_enable: false

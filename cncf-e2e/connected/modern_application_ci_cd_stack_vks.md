@@ -1,0 +1,34 @@
+## Modern Applications CI/CD Stack on VKS 
+This Architecture and Design Document defines the continuous integration and continuous 
+delivery (CI/CD) software delivery stack for modern microservice applications running on 
+vSphere Kubernetes Service (VKS). 
+The primary objective of this architecture is to establish a Kubernetes-native, secure, and 
+declarative delivery pipeline. By decoupling artifact generation, pipeline orchestration, artifact 
+governance, continuous deployment, and ingress routing into specialized Cloud Native 
+Computing Foundation (CNCF) projects, this design provides a foundation for modern 
+application development teams. 
+
+## Objectives 
+● Kubernetes-Native Build Automation: Standardize the code-to-artifact workflow using 
+native Kubernetes abstractions that scale dynamically with workloads. 
+● Declarative Continuous Delivery (GitOps): Ensure the running state of Kubernetes 
+clusters continuously reconciles with the desired state declared in Git repositories. 
+● Reduced Developer Overhead: Support Dockerfile-less builds via Cloud Native 
+Buildpacks while allowing fallback to BuildKit for explicit Dockerfile requirements. 
+● Enterprise-Grade Governance and Security: Enforce artifact vulnerability scanning, 
+container image signing, automated TLS certificate management, and dynamic DNS 
+registration prior to deployment. 
+● Gateway API Alignment: Align L7 ingress traffic routing with Kubernetes Gateway API 
+standards, integrating Istio, cert-manager, and external-dns
+
+## High-Level Architecture Diagram
+<img width="1209" alt="p0_ci_cd" src="https://github-vcf.devops.broadcom.net/user-attachments/assets/6d64f693-c848-4e68-9142-d4e6972e129d" />
+
+
+## Implementation
+
+1. Tekton installation and integration with buildpack/buildkit - [link](tekton_ci_builpacks_buildkit_cosign.md)
+2. Istio setup and configuration - [link](istio_gateway_cert_manager.md)
+3. Setup & Configure ArgoCD - [link](argocd_vks.md)
+
+ 
