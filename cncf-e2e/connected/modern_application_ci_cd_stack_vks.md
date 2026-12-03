@@ -22,7 +22,7 @@ registration prior to deployment.
 standards, integrating Istio, cert-manager, and external-dns
 
 ## High-Level Architecture Diagram
-<img width="1209" alt="p0_ci_cd" src="https://github-vcf.devops.broadcom.net/user-attachments/assets/6d64f693-c848-4e68-9142-d4e6972e129d" />
+<img width="991" height="547" alt="e2e_cncf_foundation_workflow" src="https://github.com/user-attachments/assets/7f4765ad-af8c-4dd4-a66e-c560b0a334af" />
 
 
 ## Implementation
