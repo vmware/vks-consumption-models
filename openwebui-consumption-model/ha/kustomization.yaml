@@ -1,0 +1,347 @@
+# Edit site settings in settings.env and credentials in secrets.env.
+# Preserve mode/security defaults. Optional features and image edits are marked below.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: openwebui
+resources:
+- ../base
+- ha-resources.yaml
+# OPTIONAL: remove this resource ONLY when taking ownership of openwebui-tls.
+- ../base/certificates
+secretGenerator:
+- name: openwebui-config
+  envs:
+  - secrets.env
+  options:
+    labels:
+      openwebui.example/stage: shared
+configMapGenerator:
+- name: openwebui-trust
+  # OPTIONAL CA BUNDLE: tools/configure-tls.sh enables this; see ../README.md#tls-and-ca-scenarios.
+  # files:
+  # - ca-bundle.pem
+  literals:
+  - README=Optional trust files are documented in ../README.md
+  options:
+    labels:
+      openwebui.example/stage: shared
+- name: openwebui-settings
+  literals:
+  # Fixed by this folder; do not edit.
+  - MODE=ha
+  # Open WebUI version provided by both image digests below.
+  - OPENWEBUI_EXPECTED_VERSION=0.12.4
+  # Fixed storage access mode for this deployment.
+  - DATA_ACCESS_MODE=ReadWriteMany
+  # Application PVC capacity; increases require volume expansion support.
+  - DATA_SIZE=10Gi
+  # Capacity per Redis PVC; do not change on an existing StatefulSet.
+  - REDIS_SIZE=2Gi
+  # HA minimum is two; non-HA remains one.
+  - OPENWEBUI_REPLICAS=2
+  # HA uses two extraction backends; non-HA uses one.
+  - DOCLING_REPLICAS=2
+  # Cluster DNS suffix; change only before first deployment.
+  - CLUSTER_DOMAIN=cluster.local
+  # Optional existing registry Secret; enable the patch below with the same name.
+  - IMAGE_PULL_SECRET=
+  # Timeout in seconds for each validation wait.
+  - CHECK_TIMEOUT=1800
+  # False requires vector to be enabled beforehand.
+  - BOOTSTRAP_CREATE_VECTOR_EXTENSION=false
+  # Fixed PVC-backed upload storage.
+  - STORAGE_PROVIDER=local
+  # New-user role seed; existing saved policy is managed in the Admin UI.
+  - DEFAULT_USER_ROLE=pending
+  # Keep self-registration disabled.
+  - ENABLE_SIGNUP=false
+  # Enforce the password policy below.
+  - ENABLE_PASSWORD_VALIDATION=true
+  # At least eight characters, uppercase, lowercase, digit and special character.
+  - PASSWORD_VALIDATION_REGEX_PATTERN=^(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{8,}$
+  # User-facing explanation of the password policy.
+  - PASSWORD_VALIDATION_HINT=Use 8+ characters including uppercase, lowercase, digit and special character.
+  # Fixed authentication/access-control baseline; existing saved policy may take precedence.
+  - ENABLE_API_KEYS=true
+  # Default user permission seed; review saved policy in the Admin UI.
+  - USER_PERMISSIONS_FEATURES_API_KEYS=true
+  # Send session cookies over HTTPS only.
+  - WEBUI_SESSION_COOKIE_SECURE=true
+  # Session duration: eight hours in HA, two hours in non-HA.
+  - JWT_EXPIRES_IN=8h
+  # Fixed browser response-header hardening.
+  - XCONTENT_TYPE=nosniff
+  # Fixed browser response-header hardening.
+  - XFRAME_OPTIONS=DENY
+  # Fixed browser response-header hardening.
+  - REFERRER_POLICY=strict-origin-when-cross-origin
+  # Report policy violations without blocking content.
+  - CONTENT_SECURITY_POLICY_REPORT_ONLY=default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'
+  # Fixed authentication/access-control baseline; existing saved policy may take precedence.
+  - BYPASS_ADMIN_ACCESS_CONTROL=true
+  # Fixed authentication/access-control baseline; existing saved policy may take precedence.
+  - ENABLE_ADMIN_CHAT_ACCESS=true
+  # Fixed authentication/access-control baseline; existing saved policy may take precedence.
+  - ENABLE_ADMIN_EXPORT=true
+  # Fixed authentication/access-control baseline; existing saved policy may take precedence.
+  - BYPASS_MODEL_ACCESS_CONTROL=false
+  # Fixed authentication/access-control baseline; existing saved policy may take precedence.
+  - ENABLE_OPENAI_API_PASSTHROUGH=false
+  # Fixed authentication/access-control baseline; existing saved policy may take precedence.
+  - ENABLE_COMMUNITY_SHARING=false
+  # Fixed authentication/access-control baseline; existing saved policy may take precedence.
+  - ENABLE_DIRECT_CONNECTIONS=false
+  # Default user permission seed; review saved policy in the Admin UI.
+  - USER_PERMISSIONS_WORKSPACE_KNOWLEDGE_ACCESS=true
+  # Default user permission seed; review saved policy in the Admin UI.
+  - USER_PERMISSIONS_WORKSPACE_MODELS_ACCESS=false
+  # Default user permission seed; review saved policy in the Admin UI.
+  - USER_PERMISSIONS_WORKSPACE_TOOLS_ACCESS=false
+  # Default user permission seed; review saved policy in the Admin UI.
+  - USER_PERMISSIONS_WORKSPACE_PROMPTS_ACCESS=false
+  # Default user permission seed; review saved policy in the Admin UI.
+  - USER_PERMISSIONS_WORKSPACE_TOOLS_IMPORT=false
+  # Default user permission seed; review saved policy in the Admin UI.
+  - USER_PERMISSIONS_WORKSPACE_SKILLS_ACCESS=false
+  # Log request metadata, not full content.
+  - AUDIT_LOG_LEVEL=METADATA
+  # Send audit events to container stdout.
+  - ENABLE_AUDIT_STDOUT=true
+  # Exclude chat/folder endpoints from audit output.
+  - AUDIT_EXCLUDED_PATHS=/chats,/folders
+  # Structured JSON application logs.
+  - LOG_FORMAT=json
+  # Application logging verbosity.
+  - GLOBAL_LOG_LEVEL=INFO
+  # Fixed outbound tools/web-loader baseline; endpoint TLS controls are in settings.env.
+  - AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL=true
+  # Fixed outbound tools/web-loader baseline; endpoint TLS controls are in settings.env.
+  - ENABLE_WEB_LOADER_SSL_VERIFICATION=true
+  # Fixed outbound tools/web-loader baseline; endpoint TLS controls are in settings.env.
+  - ENABLE_RAG_LOCAL_WEB_FETCH=false
+  # Preferred name in the pinned application; keep both aliases aligned.
+  - ENABLE_LOCAL_WEB_FETCH=false
+  # Disable automatic model downloads; use the configured remote endpoints.
+  - OFFLINE_MODE=true
+  # Disable plugin runtime.
+  - ENABLE_PLUGINS=false
+  # Disable code execution.
+  - ENABLE_CODE_EXECUTION=false
+  # Disable code interpreter.
+  - ENABLE_CODE_INTERPRETER=false
+  # Prevent runtime dependency installation.
+  - ENABLE_PIP_INSTALL_FRONTMATTER_REQUIREMENTS=false
+  # Production runtime mode.
+  - ENV=prod
+  options:
+    labels:
+      openwebui.example/stage: shared
+  envs:
+  - settings.env
+# CUSTOMER EDIT: approved repositories/digests for every application/check image.
+images:
+- name: openwebui-image
+  newName: ghcr.io/open-webui/open-webui
+  digest: sha256:096c8f3d3132016210ca87b0b4dff01d2d66d9fe4fee088fae13fc30f9ac54f3
+# The pre-check needs a valid runner even when openwebui-image is mistyped.
+# Same validated Open WebUI image; mirror both names, keep these digests aligned.
+- name: openwebui-validation-image
+  newName: ghcr.io/open-webui/open-webui
+  digest: sha256:096c8f3d3132016210ca87b0b4dff01d2d66d9fe4fee088fae13fc30f9ac54f3
+- name: docling-image
+  newName: ghcr.io/docling-project/docling-serve-cpu
+  digest: sha256:5ac0723300c2255e9b4886c519251ceac27565e5ffeb95cb905442648fb7e23c
+- name: redis-image
+  newName: docker.io/library/redis
+  digest: sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+replacements:
+- source:
+    kind: ConfigMap
+    name: openwebui-settings
+    fieldPath: data.STORAGE_CLASS
+  targets:
+  - select:
+      kind: PersistentVolumeClaim
+      name: openwebui-data
+    fieldPaths:
+    - spec.storageClassName
+  - select:
+      kind: StatefulSet
+      name: openwebui-redis
+    fieldPaths:
+    - spec.volumeClaimTemplates.0.spec.storageClassName
+- source:
+    kind: ConfigMap
+    name: openwebui-settings
+    fieldPath: data.DATA_ACCESS_MODE
+  targets:
+  - select:
+      kind: PersistentVolumeClaim
+      name: openwebui-data
+    fieldPaths:
+    - spec.accessModes.0
+- source:
+    kind: ConfigMap
+    name: openwebui-settings
+    fieldPath: data.DATA_SIZE
+  targets:
+  - select:
+      kind: PersistentVolumeClaim
+      name: openwebui-data
+    fieldPaths:
+    - spec.resources.requests.storage
+- source:
+    kind: ConfigMap
+    name: openwebui-settings
+    fieldPath: data.REDIS_SIZE
+  targets:
+  - select:
+      kind: StatefulSet
+      name: openwebui-redis
+    fieldPaths:
+    - spec.volumeClaimTemplates.0.spec.resources.requests.storage
+- source:
+    kind: ConfigMap
+    name: openwebui-settings
+    fieldPath: data.OPENWEBUI_REPLICAS
+  targets:
+  - select:
+      kind: Deployment
+      name: openwebui
+    fieldPaths:
+    - spec.replicas
+- source:
+    kind: ConfigMap
+    name: openwebui-settings
+    fieldPath: data.DOCLING_REPLICAS
+  targets:
+  - select:
+      kind: Deployment
+      name: docling-serve
+    fieldPaths:
+    - spec.replicas
+- source:
+    kind: ConfigMap
+    name: openwebui-settings
+    fieldPath: data.OPENWEBUI_HOSTNAME
+  targets:
+  - select:
+      kind: Ingress
+      name: openwebui
+    fieldPaths:
+    - spec.rules.0.host
+    - spec.tls.0.hosts.0
+  - select:
+      kind: Certificate
+      name: openwebui
+    fieldPaths:
+    - spec.dnsNames.0
+- source:
+    kind: ConfigMap
+    name: openwebui-settings
+    fieldPath: data.CLUSTER_DOMAIN
+  targets:
+  - select:
+      kind: StatefulSet
+      name: openwebui-redis
+    fieldPaths:
+    - spec.template.spec.containers.*.env.[name=CLUSTER_DOMAIN].value
+- source:
+    kind: Namespace
+    fieldPath: metadata.name
+  targets:
+  - select:
+      kind: ClusterRole
+    fieldPaths:
+    - metadata.name
+    options:
+      delimiter: '-'
+      index: 2
+  - select:
+      kind: ClusterRoleBinding
+    fieldPaths:
+    - metadata.name
+    - roleRef.name
+    options:
+      delimiter: '-'
+      index: 2
+- source:
+    kind: Namespace
+    fieldPath: metadata.name
+  targets:
+  - select:
+      kind: RoleBinding
+    fieldPaths:
+    - subjects.*.namespace
+  - select:
+      kind: ClusterRoleBinding
+    fieldPaths:
+    - subjects.*.namespace
+patches:
+- target:
+    kind: Deployment
+    name: docling-serve
+  patch: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: docling-serve
+    spec:
+      template:
+        spec:
+          affinity:
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    app: docling-serve
+                topologyKey: kubernetes.io/hostname
+- target:
+    kind: Deployment
+    name: openwebui
+  patch: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: openwebui
+    spec:
+      template:
+        spec:
+          affinity:
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    app: openwebui
+                topologyKey: kubernetes.io/hostname
+      strategy:
+        type: RollingUpdate
+        rollingUpdate:
+          maxSurge: 0
+          maxUnavailable: 1
+
+# HA-only image reference; no Redis image is required by non-ha.
+- target:
+    kind: PodTemplate
+    name: openwebui-image-references
+  patch: |
+    apiVersion: v1
+    kind: PodTemplate
+    metadata:
+      name: openwebui-image-references
+    template:
+      spec:
+        containers:
+        - name: redis
+          image: redis-image
+
+# OPTIONAL REGISTRY AUTHENTICATION: set IMAGE_PULL_SECRET above, then uncomment.
+# Create that Secret in the workload namespace before running pre-check.
+# Append the following entry to patches above.
+# - target:
+#     kind: Deployment|StatefulSet|Job
+#   patch: |
+#     - op: add
+#       path: /spec/template/spec/imagePullSecrets
+#       value:
+#       - name: SET_IMAGE_PULL_SECRET

@@ -1,0 +1,21 @@
+# Shared implementation. Apply a mode folder, not this base.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- database-create.yaml
+- ingress-class.yaml
+- pre-check.yaml
+- image-references.yaml
+- stack.yaml
+- post-check.yaml
+configMapGenerator:
+- name: openwebui-scripts
+  files:
+  - check.py
+  - create-database.py
+  - wait-bootstrap.py
+  - redis-start.sh
+  - sample-document.pdf=sample.pdf
+  options:
+    labels:
+      openwebui.example/stage: shared
