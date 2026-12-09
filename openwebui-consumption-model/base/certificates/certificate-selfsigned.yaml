@@ -1,0 +1,27 @@
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: openwebui-selfsigned
+  labels:
+    openwebui.example/stage: shared
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: openwebui
+  labels:
+    openwebui.example/stage: shared
+spec:
+  secretName: openwebui-tls
+  duration: 2160h
+  renewBefore: 360h
+  privateKey:
+    rotationPolicy: Always
+  dnsNames:
+  - SET_HOSTNAME
+  issuerRef:
+    name: openwebui-selfsigned
+    kind: Issuer
+    group: cert-manager.io
