@@ -8,11 +8,11 @@ spec:
     name: travelportal-pipeline-values-update
   params:
     - name: REPO_URL
-      value: http://10.12.90.62/admin/TravelPortal-lab10.git
+      value: https://git.example.com/devops/travelportal-source.git
     - name: REVISION
       value: main
     - name: IMAGE
-      value: lab25-harbor.lab25.sunfire.lab/cicd/travelportal:latest
+      value: harbor.example.com/cicd/travelportal:latest
     - name: BUILDER_IMAGE
       value: paketobuildpacks/builder-jammy-base
   workspaces:
@@ -30,7 +30,7 @@ spec:
         spec:
           accessModes:
             - ReadWriteOnce
-          storageClassName: lab-gold-storage-policy
+          storageClassName: <StorageClassName>
           resources:
             requests:
               storage: 5Gi

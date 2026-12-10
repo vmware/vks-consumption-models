@@ -17,12 +17,12 @@ spec:
     - name: REPO_URL
       type: string
       description: Git repository URL containing the Helm manifests
-      default: http://10.12.90.62/admin/k8s-manifests.git
+      default: https://git.example.com/devops/travelportal-gitops.git
 
     - name: IMAGE
       type: string
       description: Full container image including tag
-      default: lab25-harbor.lab25.sunfire.lab/cicd/travelportal:latest
+      default: harbor.example.com/cicd/travelportal:latest
 
     - name: IMAGE_DIGEST
       type: string
@@ -369,7 +369,7 @@ spec:
         AUTH_REPO_URL="${AUTH_REPO_URL#https://}"
 
         git remote set-url origin \
-          "http://${GIT_USERNAME}:${GIT_TOKEN}@${AUTH_REPO_URL}"
+          "https://${GIT_USERNAME}:${GIT_TOKEN}@${AUTH_REPO_URL}"
 
         echo "Authenticated Git remote configured."
 
