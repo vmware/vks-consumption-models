@@ -9,7 +9,7 @@ spec:
   gatewayClassName: istio
   listeners:
     - name: https
-      hostname: tekton.lab10.k8slabs.com
+      hostname: <tekton.example.com>
       port: 443
       protocol: HTTPS
       tls:

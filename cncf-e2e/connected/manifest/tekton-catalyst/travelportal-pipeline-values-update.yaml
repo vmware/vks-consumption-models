@@ -7,16 +7,20 @@ spec:
   params:
     - name: REPO_URL
       type: string
-      default: http://10.12.90.62/admin/travelPortal-test-buildpack.git 
+      default: https://git.example.com/devops/travelportal-source.git
+
     - name: MANIFEST_REPO_URL
       type: string
-      default: http://10.12.90.62/admin/k8s-manifests.git
+      default: https://git.example.com/devops/travelportal-gitops.git
+
     - name: REVISION
       type: string
       default: main
+
     - name: IMAGE
       type: string
-      default: lab25-harbor.lab25.sunfire.lab/cicd/travelportal:latest
+      default: harbor.example.com/cicd/travelportal:latest
+      
     - name: BUILDER_IMAGE
       type: string
       default: paketobuildpacks/builder-jammy-base

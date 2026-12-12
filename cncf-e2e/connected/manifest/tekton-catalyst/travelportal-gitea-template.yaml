@@ -36,7 +36,7 @@ spec:
             value: $(tt.params.REVISION)
  
           - name: IMAGE
-            value: lab25-harbor.lab25.sunfire.lab/cicd/travelportal:latest
+            value: harbor.example.com/cicd/travelportal:latest
  
           - name: BUILDER_IMAGE
             value: paketobuildpacks/builder-jammy-base
