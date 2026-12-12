@@ -7,7 +7,7 @@ spec:
   parentRefs:
     - name: tekton-dashboard-gateway
   hostnames:
-    - tekton.k8slabs.com            # External DNS reads this value
+    - <tekton.example.com>            # External DNS reads this value
   rules:
     - backendRefs:
         - name: tekton-dashboard             # Service installed in Section 10

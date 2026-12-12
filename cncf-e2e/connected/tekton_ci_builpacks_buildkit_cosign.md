@@ -1,4 +1,22 @@
-# Tekton Installation and Integration with Buildpacks, BuildKit, and Cosign on VKS
+# Part 1 — Continuous Integration with Tekton on VKS
+
+[Home](./README.md) | **Part 1 — CI** | [Part 2 — CD](./argocd_vks.md)
+
+## Implementation overview
+
+Install and configure Tekton on the dedicated **CI VKS cluster (Cluster 1)**. Before configuring the application pipeline, complete [application Git repository preparation](./README.md#prepare-the-application-git-repositories) and record the [shared environment settings](./README.md#shared-environment-configuration). All runtime deployment happens on the separate application VKS cluster through Supervisor-hosted Argo CD. This guide uses direct YAML edits, not a templating framework.
+
+## Implementation roadmap
+
+| Phase | Sections | Outcome |
+|---|---|---|
+| Prepare CI infrastructure | [5–7](#5-prerequisites) | CI VKS, storage and supporting add-ons ready |
+| Install and validate Tekton | [8–15](#8-install-tekton-using-the-vks-tekton-operator-add-on) | Tekton Operator, components and Dashboard ready |
+| Configure application CI | [16–19](#16-tekton-pipeline-tasks) | First build signs and publishes image; writes GitOps digest |
+| Automate CI | [20–21](#20-automatic-pipeline-trigger-with-tekton-triggers) | Source webhook triggers pipeline |
+| Handoff | [CI-to-CD handoff](#handoff-to-continuous-delivery) | Application image and Git revision ready for delivery |
+
+If Tekton already exists, validate Sections 8–15 and resume at Section 16. Do not apply all YAML files in `manifest/tekton-catalyst/` as a directory: some are optional examples or supporting configuration rather than resources for direct apply.
 
 ## 1. Introduction
 
@@ -27,66 +45,40 @@
 
 ### 2.1 Architecture Diagram and Flow
 
-All of this — Tekton, BuildKit, Buildpacks, and Cosign — runs inside the VKS cluster itself. Nothing extra needs to be installed outside it. Everything after the developer's push happens automatically, with no manual steps.
+The full [two-cluster logical architecture](./README.md#solution-architecture) separates CI and runtime. Tekton and build/signing Tasks run on Cluster 1. Harbor and Argo CD are Supervisor Services. Cluster 2 runs TravelPortal.
 
 ```text
-  Developer                              User (browser)
-      │ git push origin main                  │ https://tekton.k8slabs.com
-      ▼                                       ▼
-  Git SourceCode Repository              Cloudflare DNS
-  (TravelPortal-labx)
-      │ webhook (POST)                        │ resolves to the Dashboard
-      ▼                                       ▼
-┌─────────────────────────────── VKS cluster ────────────────────────────────┐
-│                                                                            │
-│  ┌─ namespace: tekton-pipelines ────────────────────────────────────────┐  │
-│  │ Tekton Pipelines     Tekton Triggers     Tekton Dashboard  ◄── User  │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
-│                                                                            │
-│  ┌─ namespace: tanzu-system-service-discovery ──────────────────────────┐  │
-│  │ External DNS ─► creates the Dashboard DNS record in Cloudflare       │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
-│                                                                            │
-│  ┌─ namespace: cicd ────────────────────────────────────────────────────┐  │
-│  │ EventListener ─► CEL filter ─► TriggerBinding / TriggerTemplate      │  │
-│  │                       │ creates                                      │  │
-│  │                       ▼                                              │  │
-│  │ PipelineRun  (travelportal-pipeline-values-update)                   │  │
-│  │  1. clone         git-clone-update                                   │  │
-│  │  2. detect        detect-build-type (Dockerfile present?)            │  │
-│  │         ┌──── yes ────┴──── no ────┐                                 │  │
-│  │         ▼                          ▼                                 │  │
-│  │     BuildKit                  Buildpacks                             │  │
-│  │         └────────────┬─────────────┘                                 │  │
-│  │                      ▼                                               │  │
-│  │  3. sign          Syft SBOM ─► Cosign sign + attest (image digest)   │  │
-│  │  4. update-values commit image digest to helm-charts/values.yaml     │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
-│                                                                            │
-│  ArgoCD ─► watches the Git repository ─► deploys the signed image to VKS   │
-└────────────────────────────────────────────────────────────────────────────┘
-      │ image + signature + SBOM            │ values.yaml commit (GitOps)
-      ▼                                     ▼
-   Harbor                             Git Manifest Repository(k8s-manifest-labx)
+Customer source repo (travelportal-source)
+    | authenticated push webhook                Platform engineer -> Dashboard HTTPS
+    v
+CI VKS Cluster 1 / cicd: EventListener -> PipelineRun
+    | clone source -> detect Dockerfile -> BuildKit OR Buildpacks
+    | push image -> Harbor Supervisor Service
+    | read immutable digest -> Syft SBOM + Cosign sign and attest -> Harbor
+    | update-values clones separate GitOps repository, commits Helm values
+    v
+Customer GitOps repo (travelportal-gitops)
+    ^ read Git / render Helm by Argo CD instance on Supervisor
+    | Argo CD reconciles resources via application cluster Kubernetes API
+    v
+Application VKS Cluster 2 / travelportal: Deployment -> Pods
+    | worker nodes pull image by digest from Harbor
+    | User HTTPS -> Istio Gateway -> Service -> ready Pods
 ```
 
-| Step | What it means in plain words |
+| Step | Responsibility |
 |---|---|
-| Developer pushes code | The only thing a person actually has to do |
-| Webhook | The repository's call to Tekton on every push |
-| EventListener | Receives the webhook, filters it (main branch only, ignores the pipeline's own commits) and creates the PipelineRun |
-| Self-trigger filter | Stops the values.yaml commit from the last step from starting the pipeline again |
-| Tekton | The automation engine — runs the whole pipeline |
-| Dockerfile check | The one decision point: which tool builds the image |
-| BuildKit / Buildpacks | The two ways an image actually gets built (Dockerfile present → BuildKit, absent → Buildpacks) |
-| SBOM (ingredients list) | A record of everything that went into the image, for security and audit |
-| Cosign signing | Proves the image really came from our pipeline and hasn't been tampered with |
-| Harbor | Where images and OCI security artifacts are stored and scanned; signature enforcement depends on the configured security policy |
-| update-values (GitOps) | Writes the new image digest into the Helm values file in Git |
-| ArgoCD | Takes the newly signed image and rolls it out to the running application |
-| External DNS + Cloudflare | Publishes the DNS name used to open the Tekton Dashboard |
+| Source webhook | Authenticated Gitea push on main from the configured source repository |
+| Build selection | Dockerfile at source root selects BuildKit; otherwise Buildpacks |
+| Security artifacts | Syft SBOM, Cosign signature and attestation against published digest |
+| GitOps update | Clone and push `helm-charts/values.yaml` to the separate GitOps repository |
+| Delivery | Supervisor-hosted Argo CD reconciles resources on application VKS |
+
+GitOps writes must not start application builds. This implementation builds the current `main` branch head, not necessarily the exact triggering commit SHA. Run builds serially because they share a source PVC and a mutable image tag.
 
 ### 2.2 Namespaces
+
+All namespaces below are on the CI cluster. TravelPortal runs in `travelportal` on the separate application cluster.
 
 | Namespace | Contents |
 |---|---|
@@ -103,17 +95,17 @@ In plain terms, here's why this combination makes sense:
 
 **One automatic process for everyone.** Whether or not a team wrote a Dockerfile, their code still gets built the same reliable way — Tekton decides which tool to use, so nobody has to remember or configure it manually.
 
-**Nothing gets built by hand.** A person pushing code is the only manual step. Everything after that — building, checking for security issues, signing, publishing — happens on its own.
+**Automated after onboarding.** A source push triggers building, SBOM generation, signing, publication and the GitOps update. Separate vulnerability scanning and verification enforcement require their own configuration.
 
-**Trust is built in, not bolted on.** Every image gets signed and gets an ingredients list (SBOM) the moment it's built — not added later as an afterthought. Harbor can be configured to enforce signature or artifact-security policies before images are promoted or deployed.
+**Supply-chain evidence.** The pipeline signs the published immutable digest and attaches an SBOM attestation. Enforcement and vulnerability scanning require additional controls.
 
-**It all runs on the same platform.** VKS already gives us the cluster, the storage, the networking, Harbor (image store), and ArgoCD (deployment) — Tekton just plugs into what's already there instead of needing its own separate servers.
+**It all runs on the same platform.** VCF supplies the VKS clusters and underlying storage/networking; Harbor and Argo CD are separately configured Supervisor Services.
 
-**Works with no internet too.** Everything described here — BuildKit, Buildpacks, Tekton, and Cosign — can run fully offline, which matters for secure/air-gapped environments.
+**Works with no internet too.** The core tools can work in disconnected environments when required artifacts and dependencies are mirrored; this guide is the connected implementation only.
 
 **One dashboard to watch it all.** Tekton's Dashboard shows every build, whether it succeeded or failed, and why — in a web page, not just log files.
 
-**A push starts the build by itself.** The repository sends a webhook to Tekton Triggers, which creates the PipelineRun. Nobody has to start it manually, and commits made by the pipeline itself never start a second build.
+**A push starts the build by itself.** The repository sends a webhook to Tekton Triggers, which creates the PipelineRun. Nobody has to start it manually, and configure the source webhook only; GitOps commits do not trigger this build listener.
 
 ## 4. Benefits
 
@@ -122,41 +114,43 @@ In plain terms, here's why this combination makes sense:
 | No guesswork on how to build | Tekton always knows: Dockerfile present → BuildKit, absent → Buildpacks. |
 | Less work for app teams | Teams don't need to write or maintain a Dockerfile if they don't want to — Buildpacks handles it for them. |
 | Fully automatic | A code push is the only human action; the build, sign, and publish steps run by themselves. |
-| Every image is signed | Cosign signs the image and its ingredients list (SBOM) right after it's built, so nothing unverified reaches production. |
-| Safer builds | BuildKit and Buildpacks both run without needing root/admin access inside the cluster. |
-| One place for images | Every built image lands in Harbor, where it's scanned, verified, and stored. |
+| Signing evidence | Cosign signs the image and attests its SBOM; admission enforcement requires separate verification policy. |
+| Safer builds | The supplied build namespace permits privileged build operations. Review least-privilege alternatives for production. |
+| One place for images | Built images and signature/SBOM evidence are stored in Harbor; scanning and verification are separately configured. |
 | Same steps everywhere | The same pipeline can be used offline after all required artifacts and dependencies have been mirrored into the environment. |
 | You can always prove what's running | Images are tracked by a fixed ID (a digest), not a name that can change, and each one has a matching signed ingredients list. |
-| One dashboard for visibility | Anyone can open the Tekton Dashboard by its DNS name and see the status of every build, without needing cluster access. |
+| One dashboard for visibility | Authorized users can access the Dashboard subject to configured authentication and RBAC. |
 | Builds start on their own | A push to the main branch sends a webhook to Tekton Triggers, which creates the PipelineRun — no manual PipelineRun needed. |
-| No endless build loops | The commit the pipeline makes to update values.yaml is filtered out, so it does not trigger another build. |
+| No endless build loops | Only the intended source repository and main branch are accepted by the configured listener; configure no build webhook on GitOps. |
 
 ## 5. Prerequisites
+
+Ensure the dedicated CI VKS cluster is provisioned before proceeding. If required, follow the [VKS cluster provisioning](./README.md#provision-vks-clusters) instructions in the main README.
 
 ### 5.1 Platform and components
 
 | Component | Version | Requirement |
 |---|---|---|
 | VMware Cloud Foundation (VCF) | 9.1.1 | VCF 9.x environment available |
-| VMware Kubernetes Service (VKS) | 3.8.0+v1.37 | Target VKS workload cluster available |
+| vSphere Kubernetes Service (VKS) | 3.8 target | Verify installed service and actual VKr separately; two clusters available |
 | Kubernetes | v1.37.1 | Kubernetes 1.37.1  |
-| kubectl | v1.30.10 | Kubernetes CLI installed and configured to access the target cluster |
+| kubectl | Compatible with API server | Use a client within supported version skew for each cluster. |
 | Harbor | v2.15.2 | Harbor registry available as a Supervisor service |
 | vks-standard-packages | 3.8.0 | VKS standard packages available for add-on installation |
-| cert-manager | 1.19.2+vmware.1-vks.1 | Installed through VKS add-on package management |
-| Istio | 1.28.2+vmware.1-vks.1 | Installed through VKS add-on package management |
+| cert-manager | 1.21.2+vmware.1-vks.1 (example; verify) | Installed through VKS add-on package management |
+| Istio | 1.31.0+vmware.1-vks.1 (example; verify) | Installed through VKS add-on package management |
 | ClusterIssuer | Let's Encrypt (ACME) | cert-manager configured with a Let's Encrypt ClusterIssuer |
-| ExternalDNS | 0.20.0+vmware.1-vks.1 | Installed through VKS add-on package management |
+| ExternalDNS | 0.22.0+vmware.1-vks.1 (example; verify) | Installed through VKS add-on package management |
 | DNS | Cloudflare | Cloudflare DNS zone and API credentials configured |
 | Tekton Operator add-on | 0.80.0+vmware.1-vks.1 | Earlier lab release; verify available version on your Supervisor |
 | Tekton components | Operator-managed | Pipelines, Triggers, Dashboard, Chains, and Results installed through `TektonConfig/config`; component versions are determined by the operator release |
-| Cosign | v3.1.3 | Installed for container image signing and verification |
-| Syft | v1.55.0 | Installed for Software Bill of Materials (SBOM) generation |
-| Argo CD (Supervisor Service) | 1.3.0-25873627 | Argo CD Supervisor service available |
-| Argo CD CLI | v3.0.19 | Installed and configured to access the Argo CD instance |
+| Cosign | v2.4.1 Task image (verify client compatibility) | Installed for container image signing and verification |
+| Syft | `anchore/syft:latest` (original Task image; pin a verified release before production) | Installed for Software Bill of Materials (SBOM) generation |
+| Argo CD (Supervisor Service) | Environment-approved release | Required for CD; verify candidate release with official docs |
+| Argo CD CLI | VCF plugin for Service 1.2+ | See Part 2; not required for CI |
 
 
-Dashboard DNS name: `tekton.k8slabs.com` is the actual hostname used in this document. If several VKS labs share the `k8slabs.com` zone, confirm the name does not collide with another lab (TO VERIFY).
+Dashboard DNS name: `tekton.example.com` is an example. Replace it with your actual unique hostname. Use an available issuer, and confirm it is Ready before installing Dashboard exposure.
 
 ### 5.2 Required CLI tools
 
@@ -167,7 +161,23 @@ git --version
 curl --version
 ```
 
-## 6. Manifest Repository
+### 5.3 Initialize environment settings
+
+Both application repositories must already be seeded as described in the [README](./README.md#prepare-the-application-git-repositories). The Git and Harbor values in this guide are direct-edit examples. For context selection only, replace these placeholders with actual values:
+
+```bash
+export CI_SUP_CTX='<CI_SUPERVISOR_NAMESPACE_CONTEXT>'
+export CI_SUP_NS='<CI_VSPHERE_NAMESPACE>'
+export CI_VKS_CLUSTER='<CI_CLUSTER_NAME>'
+export CI_VKS_CTX='<CI_WORKLOAD_CONTEXT>'
+export APP_VKS_CTX='<APPLICATION_WORKLOAD_CONTEXT>'
+kubectl --context "$CI_VKS_CTX" config view --minify -o jsonpath='{.clusters[0].cluster.server}{"\n"}'
+kubectl --context "$APP_VKS_CTX" config view --minify -o jsonpath='{.clusters[0].cluster.server}{"\n"}'
+```
+
+Confirm distinct cluster identities (compare Supervisor Cluster objects or `kube-system` namespace UIDs if authorized). Use CI Supervisor namespace context for VKS add-on lifecycle and CI workload context for all Task/Pipeline/Secret/namespace operations. Never apply CI manifests to the application context.
+
+## 6. Reference Implementation Manifests
 
 The YAML manifests are not pasted inline. They are stored in the repository below. Each section names the exact file, lists its important arguments, and links to the YAML.
 
@@ -178,7 +188,7 @@ The YAML manifests are not pasted inline. They are stored in the repository belo
 | Tekton pipeline, External DNS and Triggers manifests | [manifest/tekton-catalyst/](manifest/tekton-catalyst/) |
 | Smoke test Task / TaskRun manifests | [manifest/test-task/](manifest/test-task/) |
 
-**Note:** The linked manifests are included in this repository. Access is required to clone the repository.
+Run all root-relative manifest commands from `connected/`. The sample source and GitOps repositories are separate checkouts, not the reference manifest directory. Inspect each file and edit the examples before use. Do not apply the entire manifest directory. Secret templates contain placeholders only; create actual Secrets using your approved process. See Section 18 for the repository and image customization map.
 
 ## 7. Cluster Pre-checks
 
@@ -186,7 +196,7 @@ The YAML manifests are not pasted inline. They are stored in the repository belo
 
 ```bash
 vcf context list
-vcf context use <TARGET_VKS_CLUSTER_NAME>
+kubectl config use-context "$CI_VKS_CTX"
 ```
 
 ### 7.2 Validate cluster and permissions
@@ -218,8 +228,7 @@ curl -I https://ghcr.io/v2/
 
 Install cert-manager Using VKS Package Management
 
-Switch to supervisor namespace context
-for eg : vcf context use sup:ns01 
+Switch to the CI Supervisor namespace context: `vcf context use "$CI_SUP_CTX"`. 
 
 #### 7.4.1 Retrieve details about the available cert-manager package:
 
@@ -245,7 +254,9 @@ verify: cert-manager-data-values.yaml
 cat cert-manager-data-values.yaml
 ```
 
-#### 7.4.4 Perform a Dry Run
+#### 7.4.4 Optional package dry run
+
+The package dry run is not a substitute for validating the Supervisor add-on release and exported values.
 
 ```bash
 vcf package install cert-manager \
@@ -259,12 +270,16 @@ vcf package install cert-manager \
 #### 7.4.5 Install cert-manager
 
 ```bash
-vcf addon install create cert-manager --cluster-name vks01 -n ns01 --addon-release-name  "$CERT_MANAGER_RELEASE_NAME" --values-config-file cert-manager-data-values.yaml -y
+vcf addon install create cert-manager --cluster-name "$CI_VKS_CLUSTER" -n "$CI_SUP_NS" --addon-release-name  "$CERT_MANAGER_RELEASE_NAME" --values-config-file cert-manager-data-values.yaml -y
 ```
 
 #### 7.4.6 Verify Installation
 
+Check add-on state through VCF CLI, then switch to the CI workload cluster.
+
 ```bash
+vcf addon install list --cluster-name "$CI_VKS_CLUSTER" -n "$CI_SUP_NS"
+kubectl config use-context "$CI_VKS_CTX"
 kubectl get packageinstall -n vmware-system-tkg
 kubectl get namespaces
 kubectl get all -n cert-manager
@@ -272,8 +287,7 @@ kubectl get all -n cert-manager
 
 ### 7.5 Install Istio Using VKS Package Management
 
-Switch to supervisor namespace context
-for eg : vcf context use sup:ns01 
+Switch to the CI Supervisor namespace context: `vcf context use "$CI_SUP_CTX"`. 
 
 #### 7.5.1 Check available releases
 
@@ -313,38 +327,20 @@ Review the updated file:
 cat istio-data-values.yaml
 ```
 
-#### 7.5.6 Perform a dry run
+
+#### 7.5.6 Install Istio
+
 
 ```bash
-vcf package install istio \
-  --package istio.kubernetes.vmware.com \
-  --version "${ISTIO_VERSION}" \
-  -n vmware-system-tkg \
-  --values-file istio-data-values.yaml \
-  --dry-run
+vcf addon install create istio --cluster-name "$CI_VKS_CLUSTER" -n "$CI_SUP_NS" --addon-release-name  "$ISTIO_RELEASE_NAME" --values-config-file istio-data-values.yaml -y
 ```
 
-#### 7.5.7 Install Istio
-
-
-```bash
-vcf addon install create istio --cluster-name vks01 -n ns01 --addon-release-name  "$ISTIO_RELEASE_NAME" --values-config-file istio-data-values.yaml -y
-
-
-vcf package install istio \
-  --package istio.kubernetes.vmware.com \
-  --version "${ISTIO_VERSION}" \
-  -n vmware-system-tkg \
-  --values-file istio-data-values.yaml \
-  --wait
-```
-
-#### 7.5.8 Verify installation
+#### 7.5.7 Verify installation
 
 ```bash
-vcf addon install list --cluster-name vks01
+vcf addon install list --cluster-name "$CI_VKS_CLUSTER" -n "$CI_SUP_NS"
 
-Switch to vks01 cluster context
+Switch to CI workload context: `kubectl config use-context "$CI_VKS_CTX"`.
 
 
 kubectl get namespaces
@@ -359,10 +355,21 @@ kubectl get pods -n cert-manager
 kubectl get pods -n istio-system
 kubectl get pods -n istio-ingress
 ```
-Expected result: all Pods `Running.
+Expected result: required Pods Running and Ready.
 
 
 ### 7.7 External DNS
+
+Use the CI workload context for package, Secret and RBAC operations. The original workflow uses the package lifecycle path; verify this is appropriate for your release and do not duplicate an existing managed add-on. Edit `external-dns-values.yaml` directly: domain filter must match your DNS zone, TXT owner ID must be unique. Before installing Dashboard TLS, create the required cert-manager Cloudflare Secret in the ClusterIssuer's secret namespace (normally `cert-manager`), customize `manifest/tekton-catalyst/cluster-issuer.yaml` with your contact email, apply and verify `kubectl get clusterissuer letsencrypt-prod`. Use the approved issuer if different. For the provided Cloudflare ACME example, run after cert-manager is ready:
+
+```bash
+kubectl create secret generic external-dns-cloudflare -n cert-manager \
+  --from-file=api-token=/secure/path/cloudflare-acme-token
+kubectl apply -f manifest/tekton-catalyst/cluster-issuer.yaml
+kubectl get clusterissuer letsencrypt-prod
+```
+
+Use actual least-privilege DNS credentials, and a publicly delegated domain for public ACME (not `example.com`).
 
 #### 7.7.1 Create Namespace
 Create the tanzu-system-service-discovery namespace to deploy, manage External DNS and cloudflare-secret.
@@ -384,7 +391,8 @@ YAML: [manifest/tekton-catalyst/cloudflare-secret.yaml](manifest/tekton-catalyst
 #### 7.7.4 Create Cloudflare Secret
 
 ```bash 
-kubectl apply -f cloudflare-secret.yaml
+kubectl create secret generic external-dns-cloudflare -n tanzu-system-service-discovery \
+  --from-file=api-token=/secure/path/cloudflare-dns-token
 
 ```
 
@@ -466,8 +474,8 @@ FILE: `external-dns-clusterrolebinding.yaml`
 YAML: [manifest/tekton-catalyst/external-dns-clusterrolebinding.yaml](manifest/tekton-catalyst/external-dns-clusterrolebinding.yaml)
 
 ```bash
-kubectl apply -f  external-dns-cluster-roles.yaml
-kubectl apply -f external-dns-clusterrolebinding.yaml
+kubectl apply -f  manifest/tekton-catalyst/external-dns-cluster-roles.yaml
+kubectl apply -f manifest/tekton-catalyst/external-dns-clusterrolebinding.yaml
 ```
 
 #### 7.7.7 Restart external-dns and Monitor Logs
@@ -496,7 +504,7 @@ Expected result: `yes` for all three.
 
 ```bash
 kubectl get pods -n tanzu-system-service-discovery
-kubectl get packageinstall -n vmware-system-tkg      # run in the Supervisor context
+kubectl get packageinstall -n vmware-system-tkg      # inspect package-managed resources in the workload context
 kubectl logs -n tanzu-system-service-discovery  -l app=external-dns -f
 ```
 
@@ -509,7 +517,7 @@ Expected result: the Pod is `Running` and the logs show no errors. If the label 
 ### 8.1 Discover the add-on release and export supported values
 
 ```bash
-vcf context use "$SUP_CTX"
+vcf context use "$CI_SUP_CTX"
 vcf addon repository-install list
 vcf addon available list tekton-operator
 vcf addon available get tekton-operator \
@@ -539,7 +547,7 @@ helmValues:
       className: istio
     dashboard:
       enabled: true
-      hostname: tekton.k8slabs.com
+      hostname: tekton.example.com
       port: 9097
     pac:
       enabled: false
@@ -559,8 +567,8 @@ helmValues:
 
 ```bash
 vcf addon install create tekton-operator \
-  --cluster-name "$VKS_CLUSTER" \
-  -n "$SUP_NS" \
+  --cluster-name "$CI_VKS_CLUSTER" \
+  -n "$CI_SUP_NS" \
   --addon-release-name tekton-operator.0.80.0-vmware.1-vks.1 \
   --values-config-file tekton-values-addon-managed.yaml \
   -y
@@ -571,9 +579,9 @@ Change the release name when the Supervisor reports a different version. Do not 
 ### 8.4 Validate Supervisor add-on reconciliation
 
 ```bash
-vcf addon install list --cluster-name "$VKS_CLUSTER" -n "$SUP_NS"
+vcf addon install list --cluster-name "$CI_VKS_CLUSTER" -n "$CI_SUP_NS"
 vcf addon install get tekton-operator \
-  --cluster-name "$VKS_CLUSTER" -n "$SUP_NS"
+  --cluster-name "$CI_VKS_CLUSTER" -n "$CI_SUP_NS"
 ```
 
 Expected: Tekton Operator add-on `READY=True`. This confirms add-on reconciliation, **not** readiness of Pipelines/Triggers/Dashboard.
@@ -581,7 +589,7 @@ Expected: Tekton Operator add-on `READY=True`. This confirms add-on reconciliati
 ### 8.5 Validate Operator in the workload cluster
 
 ```bash
-kubectl config use-context "$VKS_CTX"
+kubectl config use-context "$CI_VKS_CTX"
 kubectl get deployments,pods -n tekton-operator
 kubectl rollout status deployment/tekton-operator -n tekton-operator --timeout=300s
 kubectl rollout status deployment/tekton-operator-webhook -n tekton-operator --timeout=300s
@@ -596,13 +604,13 @@ Expected: Operator and webhook ready; `tektonconfigs.operator.tekton.dev` regist
 ### 9.1 Confirm dynamic storage for Tekton Results
 
 ```bash
-kubectl config use-context "$VKS_CTX"
+kubectl config use-context "$CI_VKS_CTX"
 kubectl get storageclass
-kubectl get storageclass worker-storagepolicy
+kubectl get storageclass your-results-storage-class
 kubectl get csidrivers
 ```
 
-The November 5 lab used `worker-storagepolicy`; **replace** this if the target VKS cluster has a different StorageClass. The Results PostgreSQL database below requires an RWO PVC of 10Gi. Evaluate quota, retention, backup/restore, and durability for production.
+Replace `your-results-storage-class` with the actual CI workload StorageClass. The Results PostgreSQL database below requires an RWO PVC of 10Gi. Evaluate quota, retention, backup/restore, and durability for production.
 
 ### 9.2 Create `tekton-config.yaml`
 
@@ -636,7 +644,7 @@ spec:
               - metadata:
                   name: postgredb
                 spec:
-                  storageClassName: worker-storagepolicy
+                  storageClassName: your-results-storage-class
                   accessModes:
                     - ReadWriteOnce
                   resources:
@@ -694,7 +702,7 @@ Inspect the Gateway, HTTPRoute and Certificate using the object names/namespaces
 
 ## 11. Validate ExternalDNS and DNS-01 reconciliation
 
-ExternalDNS must watch the operator-managed HTTPRoute and publish `tekton.k8slabs.com` with the appropriate Cloudflare permissions and unique TXT ownership. `letsencrypt-prod` uses cert-manager DNS-01 to issue the Dashboard certificate.
+ExternalDNS must watch the operator-managed HTTPRoute and publish `tekton.example.com` with the appropriate Cloudflare permissions and unique TXT ownership. `letsencrypt-prod` uses cert-manager DNS-01 to issue the Dashboard certificate.
 
 ```bash
 kubectl get httproute -A
@@ -702,17 +710,17 @@ kubectl get gateway -A
 kubectl get deployments -A | grep -i external-dns
 kubectl get clusterissuer letsencrypt-prod
 kubectl get certificates,orders,challenges -A
-nslookup tekton.k8slabs.com
+nslookup tekton.example.com
 ```
 
 Look at the actual ExternalDNS namespace's logs if the record is absent. **A public DNS A record pointing at a private VIP does not make that VIP internet-accessible.** If Cloudflare proxying is enabled, external DNS responses might contain Cloudflare edge IPs instead of the Gateway VIP.
 
 ## 12. Access the Tekton Dashboard
 
-Use the hostname from Section 8.2:
+Use the actual hostname configured in Section 8.2 (example below):
 
 ```text
-https://tekton.k8slabs.com
+https://tekton.example.com
 ```
 
 <img width="1637" height="660" alt="image (3)" src="https://github.com/user-attachments/assets/bbea6d4e-1b6e-4349-aebe-3f35c1e5740b" />
@@ -743,7 +751,7 @@ kubectl get namespace cicd --show-labels
 kubectl get namespace cicd  -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}{"\n"}'
 ```
 
-Expected result:c`Active`, with `pod-security.kubernetes.io/enforce=privileged` in the labels. / privileged 
+Expected result: `Active`, with `pod-security.kubernetes.io/enforce=privileged` in the labels. 
 
 **Security note:** this label enables privileged capabilities for build workloads. In production, use the least-privilege settings your VKS, BuildKit and Buildpacks implementation and security policy support.
 
@@ -762,8 +770,8 @@ Task: [manifest/test-task/test-task.yaml](manifest/test-task/test-task.yaml)
 TaskRun: [manifest/test-task/taskrun.yaml](manifest/test-task/taskrun.yaml)
 
 ```bash
-kubectl apply -f test-task.yaml
-kubectl apply -f taskrun.yaml
+kubectl apply -f manifest/test-task/test-task.yaml
+kubectl apply -f manifest/test-task/taskrun.yaml
 ```
 
 ### 14.1 Validation
@@ -793,8 +801,8 @@ Run once at the end. Every line must pass. **For a VKS 3.8 add-on installation, 
 | Dashboard | `kubectl get pods,svc -n tekton-pipelines \| grep dashboard` | 1/1 Running, port 9097 |
 | External DNS | `kubectl get deployments -A \| grep external-dns` | Add-on-managed deployment healthy in its actual namespace |
 | Istio | `kubectl get certificate,gateway,httproute -A` | Managed resources Ready, Programmed, Accepted in observed namespaces |
-| DNS | `dig +short tekton.k8slabs.com` | Correct DNS target (Gateway VIP unless proxied) |
-| User access | Open `https://tekton.k8slabs.com` | Dashboard loads |
+| DNS | `dig +short tekton.example.com` | Correct DNS target (Gateway VIP unless proxied) |
+| User access | Open `https://tekton.example.com` | Dashboard loads |
 
 
 ## 16. Tekton Pipeline Tasks
@@ -803,21 +811,12 @@ Create each Task below by applying its manifest from `manifest/tekton-catalyst` 
 
 ### 16.1 git-clone
 
-`git-clone ` is a Tekton Task used to clone source code from a Git repository into a shared workspace. It cleans the workspace, clones the required branch/revision, and validates the Git repository. The cloned source code is then used by BuildKit or Buildpacks to build the container image.
+The `git-clone-update` Task reads the customer application source repository (`travelportal-source`). The Pipeline passes its `REPO_URL` to Task parameter `url`, and `REVISION` to `revision` (main branch). It does not clone the reference repository or GitOps chart. It uses `repo-git-credentials` (keys `username` and `token`) via transient Git askpass before cloning. Use an HTTPS clone URL with valid CA trust; credentials must not be in the URL. The shared `source` PVC is cleaned, so run one build at a time.
 
-File `git-clone-update-task.yaml`:
-
-YAML: [manifest/tekton-catalyst/git-clone-update-task.yaml](manifest/tekton-catalyst/git-clone-update-task.yaml)
-
-| Important argument | Meaning |
-|---|---|
-| Repository URL | Git repository to clone (`REPO_URL` from the TriggerBinding in Section 20.6.1) |
-| Revision | Branch or revision to clone (`main`) |
-| Workspace `source` | Shared workspace that receives the cloned code |
-| Credentials | `username` and `token` keys of Secret `repo-git-credentials` (Section 17) |
+YAML: [git-clone-update-task.yaml](manifest/tekton-catalyst/git-clone-update-task.yaml)
 
 ```bash
-kubectl apply -f git-clone-update-task.yaml
+kubectl apply -f manifest/tekton-catalyst/git-clone-update-task.yaml
 ```
 
 ### 16.2 detect-build-type
@@ -835,7 +834,7 @@ YAML: [manifest/tekton-catalyst/detect-build-type.yaml](manifest/tekton-catalyst
 | Result | Selected build type, read by the Pipeline `when` conditions (Section 18) |
 
 ```bash
-kubectl apply -f detect-build-type.yaml
+kubectl apply -f manifest/tekton-catalyst/detect-build-type.yaml
 ```
 
 ### 16.3 Buildpacks task
@@ -860,7 +859,7 @@ VKS
 Buildpacks
  |
  v
-lab25-harbor.lab25.sunfire.lab/devops/myapp
+harbor.example.com/cicd/travelportal:latest
 ```
 
 #### 16.3.1 Create the PVC for Buildpacks
@@ -885,9 +884,11 @@ csi.vsphere.vmware.com
 
 File: [manifest/tekton-catalyst/buildpacks-source-pvc.yaml](manifest/tekton-catalyst/buildpacks-source-pvc.yaml)
 
+Edit `spec.storageClassName` from `your-storage-class` to the actual CI StorageClass before applying. The supplied shared PVC is 1Gi; size it for the source and artifacts, and serialize builds.
+
 Apply:
 ```
-kubectl apply -f buildpacks-source-pvc.yaml
+kubectl apply -f manifest/tekton-catalyst/buildpacks-source-pvc.yaml
 ```
 
 #### 16.3.3 Validate the PVC
@@ -896,51 +897,27 @@ kubectl apply -f buildpacks-source-pvc.yaml
 kubectl get pvc -n cicd -w
 ```
 
-Wait until the status shows:
-
-```
-NAME                    STATUS
-buildpacks-source-pvc   Bound
-```
+For Immediate binding, expect `Bound`. For WaitForFirstConsumer, `Pending` can be expected until the first build Pod is scheduled. Do not block installation waiting for binding before a consumer exists.
 
 ---
 
-#### 16.3.4 Create the ServiceAccount
+#### 16.3.4 Prepare the Pipeline ServiceAccount
 
-```bash
-kubectl create serviceaccount buildpacks-service-account -n cicd
-```
-
-Verify:
-
-```bash
-kubectl get sa buildpacks-service-account -n cicd
-```
-
-Expected:
-
-```
-NAME                         SECRETS   AGE
-buildpacks-service-account   0         ...
-```
-
----
+Both manual and triggered runs use `tekton-pipeline-sa`. Apply the existing ServiceAccount/Role/RoleBinding in Section 17.4; no separate Buildpacks ServiceAccount is required for the supplied pipeline.
 
 #### 16.3.5 Create the Harbor Registry Secret
 
 Since images are pushed to Harbor, create a "docker-registry" type secret in the `cicd` namespace.
 
-Harbor URL: `lab25-harbor.lab25.sunfire.lab`
+Harbor URL: `harbor.example.com`
 
 ```bash
-kubectl create secret docker-registry harbor-registry-secret \
-  --docker-server=lab25-harbor.lab25.sunfire.lab \
-  --docker-username='<HARBOR_USERNAME>' \
-  --docker-password='<HARBOR_PASSWORD>' \
-  -n cicd
+kubectl create secret generic harbor-registry-secret -n cicd \
+  --type=kubernetes.io/dockerconfigjson \
+  --from-file=.dockerconfigjson=/secure/path/ci-docker-config.json
 ```
 
-Replace `<HARBOR_USERNAME>` and `<HARBOR_PASSWORD>` with your Harbor credentials (a robot account is recommended).
+Prepare a protected Docker config for your Harbor authority using an approved CI credential (a scoped robot account is recommended). Never commit the Docker config.
 
 Verify:
 
@@ -950,44 +927,18 @@ kubectl get secret harbor-registry-secret -n cicd
 
 ---
 
-#### 16.3.6 Attach the Harbor Secret to the ServiceAccount
+#### 16.3.6 Registry credential consumption
 
-```bash
-kubectl patch serviceaccount buildpacks-service-account \
-  -n cicd \
-  -p '{"imagePullSecrets":[{"name":"harbor-registry-secret"}]}'
-```
-
-Verify:
-
-```bash
-kubectl get sa buildpacks-service-account -n cicd -o yaml
-```
-
-You should see:
-
-```yaml
-imagePullSecrets:
-  - name: harbor-registry-secret
-```
-
-> **Tip:** `imagePullSecrets` covers *pulling* images. Tekton uses credentials from the ServiceAccount's `secrets` list to *push* to a registry. If the build fails to push to Harbor, also add the secret there:
->
-> ```bash
-> kubectl patch serviceaccount buildpacks-service-account \
->   -n cicd \
->   -p '{"secrets":[{"name":"harbor-registry-secret"}]}'
-> ```
-
----
+Both PipelineRun manifests mount `harbor-registry-secret` as `dockerconfig`, projecting `.dockerconfigjson` to `config.json`. BuildKit, Buildpacks and signing use that workspace; Cosign also reads `harbor-credentials`. Do not attach the CI push credential to application workloads. If task images are pulled from a private registry, configure separately scoped `imagePullSecrets` on the actual `tekton-pipeline-sa` as required.
 
 #### 16.3.7 Checklist
 
 | Resource | Name | Namespace |
 |---|---|---|
 | PVC | `buildpacks-source-pvc` | `cicd` |
-| ServiceAccount | `buildpacks-service-account` | `cicd` |
+| ServiceAccount | `tekton-pipeline-sa` (Section 17.4) | `cicd` |
 | Secret | `harbor-registry-secret` | `cicd` |
+
 ### 16.4 buildpacks-phases
 
 A ready-made Tekton Task that builds an image from source code using Cloud Native Buildpacks. It builds the image when there is no Dockerfile.
@@ -999,12 +950,12 @@ YAML: [manifest/tekton-catalyst/buildpacks-phase-task.yaml](manifest/tekton-cata
 | Important argument | Meaning |
 |---|---|
 | Builder image | Buildpacks builder image, passed by the PipelineRun (Section 19) |
-| Workspaces `source`, `cache` | Source code and per-run build cache PVCs |
+| Workspaces `source`, `cache` | Shared source PVC and per-Task temporary cache (`emptyDir`) |
 | Result | `APP_IMAGE_DIGEST` |
 | Digest file | `$(workspaces.source.path)/image-digest` |
 
 ```bash
-kubectl apply -f buildpacks-phase-task.yaml -n cicd
+kubectl apply -f manifest/tekton-catalyst/buildpacks-phase-task.yaml -n cicd
 ```
 
 ### 16.5 buildkit-build
@@ -1013,19 +964,21 @@ kubectl apply -f buildpacks-phase-task.yaml -n cicd
 
 File `buildkit-build-task-update.yaml`:
 
+Edit the literal `[registry."harbor.example.com"]` in the BuildKit script to match your Harbor authority (host or host:port). Use the approved CA and registry Secret, not a hardcoded username/password or insecure registry flags.
+
 YAML: [manifest/tekton-catalyst/buildkit-build-task-update.yaml](manifest/tekton-catalyst/buildkit-build-task-update.yaml)
 
 | Important argument | Meaning |
 |---|---|
 | Harbor image | Target image in Harbor, passed by the PipelineRun |
 | Workspace `dockerconfig` | Harbor credentials (Secret `harbor-registry-secret`) |
-| Harbor CA | ConfigMap `harbor-ca-cert` mounted through `taskRunSpecs` in the PipelineRun |
+| Harbor CA | ConfigMap `harbor-ca-cert` key `ca.crt`, mounted by the BuildKit Task volume and volumeMount |
 | Registry setting | References the Harbor CA. Does not use `registry.insecure=true` |
 | Result | `IMAGE_DIGEST` |
 | Digest file | `$(workspaces.source.path)/image-digest` |
 
 ```bash
-kubectl apply -f buildkit-build-task-update.yaml
+kubectl apply -f manifest/tekton-catalyst/buildkit-build-task-update.yaml
 ```
 
 ### 16.6 sign-image (Syft + Cosign)
@@ -1047,13 +1000,13 @@ Official releases: [Cosign Releases](https://github.com/sigstore/cosign/releases
 
 ##### 16.6.1.2 Download and Install Cosign
 
-Download the latest Cosign binary and install it in `/usr/local/bin`.
+Download the compatible pinned Cosign binary and install it in `/usr/local/bin`.
 
 ```bash
 cd /tmp
 
 curl -fL \
-https://github.com/sigstore/cosign/releases/download/v3.1.3/cosign-linux-amd64 \
+https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64 \
   -o cosign
 
 chmod +x cosign
@@ -1061,7 +1014,7 @@ chmod +x cosign
 sudo mv cosign /usr/local/bin/cosign
 ```
 
-**Note:** We use Cosign v3.1.3 for compatibility with our current Harbor version. You can use a newer version of Cosign if it is compatible with your Harbor deployment. This command is for `x86_64`/`amd64` systems. For ARM64 systems, use the corresponding ARM64 release binary. Ensure `/usr/local/bin` is in your `PATH`.
+**Note:** The Task retains Cosign v2.4.1; verify the client and registry compatibility, and verify the release binary integrity. This command is for `x86_64`/`amd64` systems. For ARM64 systems, use the corresponding ARM64 release binary. Ensure `/usr/local/bin` is in your `PATH`.
 
 Verify the installation:
 
@@ -1077,7 +1030,7 @@ Generate a public and private key pair for signing container images.
 cosign generate-key-pair
 ```
 
-Note: Please set password as per your requirement, We have not kept any password.
+Use an approved password and protect the generated key; do not commit it.
 
 The command generates the following files in the current directory:
 
@@ -1113,10 +1066,10 @@ YAML: [manifest/tekton-catalyst/cosign-pass.yaml](manifest/tekton-catalyst/cosig
 | Secret name | `cosign-password` |
 | Content | Password of the Cosign private key (placeholder in Git) |
 
-Note: We have not kept any password while generating key-pair, so we have kept password as blank
+Create this Secret with the actual key password using the approved secret workflow. Never commit it.
 
 ```bash
-kubectl apply -f cosign-pass.yaml
+kubectl create secret generic cosign-password -n cicd --from-file=password=/secure/path/cosign-password
 ```
 
 #### 16.6.1.6 Cosign key pair Secret (cosign-key)
@@ -1165,11 +1118,13 @@ This `sign-image` Task is the security/signing stage after BuildKit or Buildpack
 
 File `sign-image-task-update.yaml`:
 
+The updated Task resolves the image reference from the builder digest file before generating the SBOM, signing and attesting. Validate installed Tekton step-result support (already used by Buildpacks). The connected workflow requires trusted HTTPS in the Syft/Cosign images. Private CA distribution to those images and Buildpacks must be configured separately if needed. No admission policy is installed by this workflow.
+
 YAML: [manifest/tekton-catalyst/sign-image-task-update.yaml](manifest/tekton-catalyst/sign-image-task-update.yaml)
 
 | Important argument | Meaning |
 |---|---|
-| `COSIGN_TLOG_UPLOAD` | Defaults to `false` for the air-gapped/private-registry lab flow. Set to `true` only when the cluster can reach the approved Sigstore transparency-log service |
+| Cosign transparency log | Supplied Task uses `--tlog-upload=false` for private key signing. This provides no public transparency-log evidence. |
 | Image digest | Digest from the build Task. The image is signed by digest, not by tag |
 | Workspace `cosign-key` | Cosign key pair (Secret `cosign-key`) |
 | Cosign password | Secret `cosign-password` |
@@ -1177,27 +1132,20 @@ YAML: [manifest/tekton-catalyst/sign-image-task-update.yaml](manifest/tekton-cat
 | Output | Image digest, passed to `update-values` |
 
 ```bash
-kubectl apply -f sign-image-task-update.yaml
+kubectl apply -f manifest/tekton-catalyst/sign-image-task-update.yaml
 ```
-Note: Cosign signing and SBOM attestation are working. The issue is with Harbor's SBOM display/API behavior, not an established error in your Tekton Task.
+Note: Verify signature and SBOM attestation with the actual digest; Harbor UI display is not a substitute for cryptographic verification. display/API behavior, not an established error in your Tekton Task.
 
 ### 16.7 update-values
 
-`update-values` is the GitOps update stage of the Tekton pipeline. It updates the Helm chart's `values.yaml` with the newly built image and its digest, commits the change, and pushes it back to the repository.
+The `update-values` Task clones the **separate GitOps repository** (`travelportal-gitops`). The Pipeline maps `MANIFEST_REPO_URL` to its Task parameter `REPO_URL`, and `REVISION` to `GIT_BRANCH`. This Task receives the signed digest and updates `image.repository`, `image.tag` and `image.digest` in `helm-charts/values.yaml`. It commits and pushes the change using HTTPS askpass authentication. It must not push to the source or reference repository.
 
-File `update-values.yaml`:
+YAML: [update-values.yaml](manifest/tekton-catalyst/update-values.yaml)
 
-YAML: [manifest/tekton-catalyst/update-values.yaml](manifest/tekton-catalyst/update-values.yaml)
-
-| Important argument | Meaning |
-|---|---|
-| Image digest | Received from the `sign-image` Task |
-| Target file | `helm-charts/values.yaml` |
-| Commit message prefix | `ci: update TravelPortal image digest` (the EventListener CEL filter ignores commits with this prefix) |
-| Credentials | `username` and `token` keys of Secret `repo-git-credentials` |
+Edit the example `REPO_URL` and `IMAGE` defaults to match the actual GitOps and Harbor settings; the Pipeline explicitly overrides them. The shared source workspace is reused and cleaned after signing. Do not overlap builds.
 
 ```bash
-kubectl apply -f update-values.yaml
+kubectl apply -f manifest/tekton-catalyst/update-values.yaml
 ```
 
 ### 16.8 Validation – Tasks
@@ -1219,170 +1167,131 @@ update-values
 
 ## 17. Pipeline Dependencies (Storage, ConfigMap, Secrets, Service Account)
 
-Before triggering the Pipeline and PipelineRun, create the required storage, configuration, and credentials. A single validation at the end of this section checks everything.
+Create these resources on the CI VKS cluster in `cicd`. Secret YAML files are examples; populate a local copy or use the approved secret-management process. Do not commit credentials. If you used the credential previously embedded in the original BuildKit Task, rotate it.
 
 ### 17.1 Source and Build Cache Storage
 
-The PipelineRun creates dedicated `source` and `cache` PVCs for each run using the `lab-gold-storage-policy` StorageClass. This prevents concurrent PipelineRuns from overwriting the same shared source workspace.
-
-If the StorageClass has a different name in your VKS environment, replace `lab-gold-storage-policy` in the PipelineRun and TriggerTemplate workspace definitions.
+The manual and triggered runs use the existing `buildpacks-source-pvc` claim from Section 16.3, and a Task-local temporary `cache` workspace (`emptyDir`) for Buildpacks. They do not create per-run source PVCs. The `sbom` workspace is removed because the SBOM is stored in the source workspace. **Run one PipelineRun at a time**; shared source and mutable image tag are not concurrency-safe. Per-run isolated source PVCs and immutable build tags are separate hardening work.
 
 ### 17.2 Harbor CA ConfigMap
 
-Create a ConfigMap named `harbor-ca-cert` in the `cicd` namespace from your Harbor / vCenter CA certificate (the key must be `ca.crt`):
+Obtain the approved Harbor CA chain through the platform administrator. Create the ConfigMap with key `ca.crt`; do not fetch and blindly trust an endpoint certificate.
 
 ```bash
-kubectl create configmap harbor-ca-cert \
-  -n cicd \
-  --from-file=harbor-ca.crt
+kubectl create configmap harbor-ca-cert -n cicd --from-file=ca.crt=/path/to/approved-harbor-ca.pem
 ```
+
+BuildKit uses this CA and the Docker config Secret; the application node runtime, Buildpacks, Syft, Cosign and Git clients require their own appropriate TLS trust. The example assumes public or already trusted CA chains for these other consumers.
 
 ### 17.3 Secrets
 
-The pipeline needs four secrets in the `cicd` namespace. Create them one by one. Replace every placeholder value with your real credentials before applying, and never commit real credentials to Git.
+| Secret | Purpose |
+|---|---|
+| `repo-git-credentials` | Shared Git identity for source clone and GitOps clone/push |
+| `harbor-registry-secret` | Docker registry auth; created in Section 16.3.5 |
+| `harbor-credentials` | Cosign registry username/password |
+| `cosign-key`, `cosign-password` | Signing key and password; created in Section 16.6 |
 
 #### 17.3.1 Git credentials Secret (repo-git-credentials)
 
-Follow the steps to generate the token:
+In Gitea, use an approved service account and access token with read access to the source repository and read/write access to GitOps. Profile → Settings → Applications is the usual PAT creation path; exact screens/scopes depend on Gitea release. The configured identity must be allowed to push to the GitOps `main` branch under repository policy. Both clone and update Tasks read the same Secret; a future separate-identity design can further limit privileges.
 
-##### 17.3.1.1 Steps to create a Gitea PAT
-
-1. Log in to Gitea
-Open your Gitea URL in a browser and sign in with your account.
-
-2. Open Application settings
-Click your profile icon → Settings → Applications.
-
-3. Generate a new token
-Under Manage Access Tokens, enter a token name, such as tekton-cicd-token, and click Generate Token.
-
-4. Copy and save the token
-Copy the generated PAT immediately and store it securely. You may not be able to view it again.
-
-
-
-File `github-push-secret.yaml`:
-
-YAML: [manifest/tekton-catalyst/github-push-secret.yaml](manifest/tekton-catalyst/github-push-secret.yaml)
+YAML: [repo-git-credentials.yaml](manifest/tekton-catalyst/repo-git-credentials.yaml) (replaces the old GitHub-specific Secret template). Create the actual Secret securely; for example from a restricted local directory containing files `username` and `token` (no trailing newline):
 
 ```bash
-kubectl apply -f github-push-secret.yaml
+kubectl create secret generic repo-git-credentials -n cicd \
+  --from-file=username=/secure/path/username \
+  --from-file=token=/secure/path/token
 ```
 
-If you need to create the repository credentials directly instead of from the manifest:
+The Tasks configure a transient `GIT_ASKPASS` helper before clone and preserve HTTPS for push/fetch. Verify the Git CA is trusted inside the Git Task image. Do not use `http://` or disable Git SSL verification.
+
+#### 17.3.2 Harbor credentials (harbor-credentials)
+
+YAML: [harbor-credentials.yaml](manifest/tekton-catalyst/harbor-credentials.yaml). Supply the approved CI registry username and password securely; scope access to the application project. `harbor-registry-secret` must be type `kubernetes.io/dockerconfigjson`; the PipelineRuns map `.dockerconfigjson` to `config.json` so tools can consume it. No embedded registry credentials are used by BuildKit. Create the Opaque Secret with `username` and `password` keys from restricted files (no trailing newlines):
 
 ```bash
-kubectl create secret generic repo-git-credentials \
-  -n cicd \
-  --from-literal=username=admin \
-  --from-literal=token='<REPO_TOKEN>'
-```
-The 'username' and 'token' keys from the 'repo-git-credentials' Secret are used by the 'update-values' task as environment variables, as shown below.
-
-```bash
-  steps:
-    - name: update-and-push
-      image: alpine/git:latest
-      env:
-        - name: GIT_USERNAME
-          valueFrom:
-            secretKeyRef:
-              name: repo-git-credentials
-              key: username
-        - name: GIT_TOKEN
-          valueFrom:
-            secretKeyRef:
-              name: repo-git-credentials
-              key: token
+kubectl create secret generic harbor-credentials -n cicd \
+  --from-file=username=/secure/path/harbor-username \
+  --from-file=password=/secure/path/harbor-password
 ```
 
-#### 17.3.2 Harbor registry Secret (harbor-credentials)
+### 17.4 ServiceAccount, role and rolebinding
 
-Harbor credential "Opaque" type secret used to sign images.
-
-File `harbor-credentials.yaml`:
-
-YAML: [manifest/tekton-catalyst/harbor-credentials.yaml](manifest/tekton-catalyst/harbor-credentials.yaml)
+YAML: [tekton-pipeline-sa.yaml](manifest/tekton-catalyst/tekton-pipeline-sa.yaml). Both updated run manifests use `taskRunTemplate.serviceAccountName: tekton-pipeline-sa`. Review its existing permissions before production use.
 
 ```bash
-kubectl apply -f harbor-credentials.yaml
-```
-
-
-
-### 17.4 ServiceAccount, role, and rolebinding for tekton-pipeline in cicd namespace
-
-The TriggerTemplate and PipelineRun use the dedicated `tekton-pipeline-sa` ServiceAccount.
-
-File `tekton-pipeline-sa.yaml`:
-
-YAML: [manifest/tekton-catalyst/tekton-pipeline-sa.yaml](manifest/tekton-catalyst/tekton-pipeline-sa.yaml)
-
-| Important argument | Value |
-|---|---|
-| ServiceAccount | `tekton-pipeline-sa` in `cicd` |
-| Used by | PipelineRun and TriggerTemplate |
-
-```bash
-kubectl apply -f tekton-pipeline-sa.yaml
+kubectl apply -f manifest/tekton-catalyst/tekton-pipeline-sa.yaml
 ```
 
 ### 17.5 Validation – Dependencies
 
 ```bash
-kubectl get storageclass lab-gold-storage-policy
+kubectl get pvc buildpacks-source-pvc -n cicd
 kubectl get configmap harbor-ca-cert -n cicd
 kubectl get secret repo-git-credentials harbor-registry-secret harbor-credentials cosign-password cosign-key -n cicd
 kubectl get sa tekton-pipeline-sa -n cicd
 ```
 
-Expected result: every object is found, with no `NotFound` errors.
+Do not display Secret contents. The PVC must bind when a consumer is scheduled if the StorageClass uses WaitForFirstConsumer.
 
 ## 18. Pipeline
 
-Tasks are added to the Pipeline using `taskRef`, which references previously created Tekton Tasks. `params` pass required values to each Task, `workspaces` share files/credentials, and `runAfter`/`when` control the execution order and conditions. The Pipeline first clones the repository, then detects whether a Dockerfile exists and runs BuildKit or Buildpacks accordingly. After the image is built, the sign Task generates the SBOM and signs/attests the image. Finally, the `update-values` Task receives the image digest from the sign Task, updates `values.yaml`, commits the change, and pushes it back to the same Git repository—completing the GitOps update.
+The existing Pipeline definition and parameter names are retained. The clone Task reads `REPO_URL` (source) while the update Task reads `MANIFEST_REPO_URL` (GitOps). The build and signing stages consume the tagged `IMAGE` and the selected builder's immutable digest. Edit the example defaults directly in [travelportal-pipeline-values-update.yaml](manifest/tekton-catalyst/travelportal-pipeline-values-update.yaml).
 
-File `travelportal-pipeline-values-update.yaml`:
-
-YAML: [manifest/tekton-catalyst/travelportal-pipeline-values-update.yaml](manifest/tekton-catalyst/travelportal-pipeline-values-update.yaml)
-
-| Important argument | Meaning |
+| Existing parameter | Example — replace environment-specific values |
 |---|---|
-| Pipeline name | `travelportal-pipeline-values-update` |
-| `taskRef` | The six Tasks from Section 16 |
-| Order | clone → detect → (BuildKit or Buildpacks) → sign → update-values |
-| `when` | Selects BuildKit or Buildpacks from the `detect-build-type` result |
-| `runAfter` | Sets the order of the Tasks |
-| Workspaces | `source`, `cache`, `dockerconfig`, `git-credentials`, `cosign-key` |
+| `REPO_URL` | `https://git.example.com/devops/travelportal-source.git` |
+| `MANIFEST_REPO_URL` | `https://git.example.com/devops/travelportal-gitops.git` |
+| `REVISION` | `main` (both repositories) |
+| `IMAGE` | `harbor.example.com/cicd/travelportal:latest` |
+| `BUILDER_IMAGE` | `paketobuildpacks/builder-jammy-base` (verify compatibility) |
+
+There is no automatic substitution. Directly customize these files with matching values:
+
+| File | Fields to edit |
+|---|---|
+| `travelportal-pipeline-values-update.yaml` | `REPO_URL`, `MANIFEST_REPO_URL`, `IMAGE` defaults |
+| `travelportal-pipelinerun-pack-values-update.yaml` | `REPO_URL`, `MANIFEST_REPO_URL`, `IMAGE` values |
+| `travelportal-gitea-template.yaml` | Generated PipelineRun `MANIFEST_REPO_URL`, `IMAGE`; source extracted by binding |
+| `travelportal-gitea-listener.yaml` | Exact source `body.repository.clone_url` in CEL filter |
+| `update-values.yaml` | Task example `REPO_URL` (GitOps) and `IMAGE` defaults |
+| `buildkit-build-task-update.yaml` | Literal Harbor authority in `[registry."harbor.example.com"]` |
+| `buildpacks-source-pvc.yaml` | Actual CI StorageClass |
+| `external-dns-values.yaml` / `cluster-issuer.yaml` | DNS zone, unique TXT owner, ACME contact; configure Secrets separately |
+| Customer GitOps `helm-charts/values.yaml` | Registry repository, Gateway/namespace, hostname and runtime pull Secret |
+
+The workspaces are `source`, `cache`, `dockerconfig`, `cosign-key`. The six Tasks are clone → detect → BuildKit or Buildpacks → sign → update-values. Apply after Tasks and dependencies are ready.
 
 ```bash
-kubectl apply -f travelportal-pipeline-values-update.yaml
+kubectl config use-context "$CI_VKS_CTX"
+kubectl apply --dry-run=server -f manifest/tekton-catalyst/travelportal-pipeline-values-update.yaml
+kubectl apply -f manifest/tekton-catalyst/travelportal-pipeline-values-update.yaml
 ```
-
-The Pipeline is validated together with the PipelineRun in Section 19.
-
 
 ## 19. PipelineRun
 
-The PipelineRun is used to start and execute the `travelportal-pipeline-values-update` Pipeline. It provides the pipeline parameters, connects the required workspaces and secrets, and applies additional Pod configuration needed during the pipeline execution. The `pipelineRef` selects the `travelportal-pipeline-values-update` Pipeline, while `params` provide the Git repository, branch, Harbor image, and Buildpacks builder image that the Pipeline will use. The workspaces provide the required storage and credentials: the `source` and `cache` PVCs are created per PipelineRun, `dockerconfig` provides Harbor authentication, `git-credentials` provides repository push credentials, and `cosign-key` provides the image-signing key. The SBOM is stored in the `source` workspace, so no separate SBOM workspace is required. The `taskRunSpecs` customize the BuildKit TaskRun by adding the `harbor-ca` ConfigMap as a volume. This allows the BuildKit Pod to access the Harbor CA certificate. The BuildKit registry configuration references that CA and does not use `registry.insecure=true` for the Harbor HTTPS endpoint.
+Edit [travelportal-pipelinerun-pack-values-update.yaml](manifest/tekton-catalyst/travelportal-pipelinerun-pack-values-update.yaml). Explicitly set both repository URLs and image rather than relying on defaults. Example parameter section:
 
-File `travelportal-pipelinerun-pack-values-update.yaml`:
+```yaml
+params:
+  - name: REPO_URL
+    value: https://git.example.com/devops/travelportal-source.git
+  - name: MANIFEST_REPO_URL
+    value: https://git.example.com/devops/travelportal-gitops.git
+  - name: REVISION
+    value: main
+  - name: IMAGE
+    value: harbor.example.com/cicd/travelportal:latest
+  - name: BUILDER_IMAGE
+    value: paketobuildpacks/builder-jammy-base
+```
 
-YAML: [manifest/tekton-catalyst/travelportal-pipelinerun-pack-values-update.yaml](manifest/tekton-catalyst/travelportal-pipelinerun-pack-values-update.yaml)
-
-| Important argument | Meaning |
-|---|---|
-| `pipelineRef` | `travelportal-pipeline-values-update` |
-| `serviceAccountName` | `tekton-pipeline-sa` |
-| `params` | Git repository, branch, Harbor image, Buildpacks builder image |
-| Workspace `source`, `cache` | PVCs created per run from StorageClass `lab-gold-storage-policy` |
-| Workspace `dockerconfig` | Secret `harbor-registry-secret` |
-| Workspace `git-credentials` | Secret `repo-git-credentials` |
-| Workspace `cosign-key` | Secret `cosign-key` |
-| `taskRunSpecs` | Adds ConfigMap `harbor-ca-cert` as a volume to the BuildKit TaskRun |
+Use `kubectl create`, since the manifest uses `generateName`. Ensure no other build is active. This first successful build populates the GitOps digest needed for the initial Argo CD application sync.
 
 ```bash
-kubectl create -f travelportal-pipelinerun-pack-values-update.yaml
+kubectl create --dry-run=server -f manifest/tekton-catalyst/travelportal-pipelinerun-pack-values-update.yaml
+kubectl create -f manifest/tekton-catalyst/travelportal-pipelinerun-pack-values-update.yaml
 ```
 
 ### 19.1 Validation – Pipeline, PipelineRun, and output
@@ -1395,49 +1304,48 @@ kubectl get pipelinerun -n cicd -w
 kubectl get pvc -n cicd
 ```
 
-Expected result: the Pipeline exists, the PipelineRun finishes with `SUCCEEDED=True`, and the `source` and `cache` PVCs are `Bound`. You can also follow the run in the Tekton Dashboard.
+Expected result: the Pipeline exists, the PipelineRun finishes with `SUCCEEDED=True`, and the shared source PVC is Bound and the temporary Buildpacks cache is available. You can also follow the run in the Tekton Dashboard.
 
 Image in Harbor (from a machine that can reach Harbor):
 
 ```bash
-docker login lab25-harbor.lab25.sunfire.lab
-docker pull lab25-harbor.lab25.sunfire.lab/cicd/travelportal:latest
+docker login harbor.example.com
+docker pull harbor.example.com/cicd/travelportal@sha256:<IMAGE_DIGEST>
 ```
 
-Cosign signature and SBOM attestation:
+Cosign signature and SBOM attestation (Cosign v2.4.1 key-based verification with no transparency-log upload; this does not verify a transparency-log inclusion proof):
 
 ```bash
 cosign verify \
-  --offline \
+  --insecure-ignore-tlog=true \
   --key cosign.pub \
-  "lab25-harbor.lab25.sunfire.lab/cicd/travelportal@sha256:<IMAGE_DIGEST>"
+  "harbor.example.com/cicd/travelportal@sha256:<IMAGE_DIGEST>"
 
 cosign verify-attestation \
-  --offline \
+  --insecure-ignore-tlog=true \
   --key cosign.pub \
   --type spdxjson \
-  "lab25-harbor.lab25.sunfire.lab/cicd/travelportal@sha256:<IMAGE_DIGEST>"
+  "harbor.example.com/cicd/travelportal@sha256:<IMAGE_DIGEST>"
 ```
 
-Expected result: the image pulls, the signature verifies, and the SBOM attestation is associated with the image digest.
+Replace the example host and `<IMAGE_DIGEST>` with the actual digest hex (without a second `sha256:` prefix). Authenticate Cosign using approved registry credentials. Expected: image pulls, signature verifies, and the SBOM attestation verifies against that digest.
 
 ## 20. Automatic Pipeline Trigger with Tekton Triggers
 
 Until now the PipelineRun was started by hand with `kubectl apply`. In this section a push to the repository starts it automatically. The repository server sits on the internal lab network, so it calls the Tekton EventListener NodePort directly.
 
-### 20.1 Lab values used in this section
+### 20.1 Environment values
+
+Use your customer source repository only for webhooks. The supplied Gitea integration uses the GitHub ClusterInterceptor with a Gitea-compatible push event. Verify actual headers, authentication and JSON payload before relying on provider compatibility. Never configure a build webhook on the GitOps repository.
 
 | Item | Value |
 |---|---|
-| Namespace | `cicd` |
+| Namespace | `cicd` on the CI cluster |
 | Pipeline | `travelportal-pipeline-values-update` |
 | EventListener | `travelportal-gitea-listener` |
-| EventListener Service | `el-travelportal-gitea-listener` (NodePort) |
-| Webhook port | `8080 -> 31816` (observed lab mapping) |
-| Node used for webhook | `10.10.92.2` |
-| Webhook URL | `http://10.10.92.2:31816` (observed lab URL) |
-| Repository server | `http://10.12.90.62` |
-| Repository | `http://10.12.90.62/admin/TravelPortal-lab10.git` |
+| Source clone URL | `https://git.example.com/devops/travelportal-source.git` |
+| GitOps clone URL | `https://git.example.com/devops/travelportal-gitops.git` |
+| Webhook | Actual reachable CI EventListener HTTPS endpoint or restricted lab NodePort |
 | Branch | `main` |
 
 ### 20.2 The Tekton Triggers objects created in this section
@@ -1454,14 +1362,14 @@ Until now the PipelineRun was started by hand with `kubectl apply`. In this sect
 | TriggerBinding | `travelportal-gitea-binding` |
 | TriggerTemplate | `travelportal-gitea-template` |
 
-The EventListener/Trigger object names retain repository terminology. The names do not change EventListener functionality; the repository endpoint used by the binding is the internal repository server.
+The EventListener/Trigger object names retain repository terminology. The names do not change EventListener functionality; the repository endpoint used by the binding is the customer source repository.
 
 ### 20.3 Verify the Operator-managed Tekton Triggers and Interceptors
 
 Tekton Triggers and core Interceptors were installed by the `TektonConfig/config` reconciliation in Section 9. **Do not run** the previous upstream `infra.tekton.dev/.../triggers/release.yaml` or `interceptors.yaml` commands. Mixing unmanaged manifests with the VKS Operator can create ownership and lifecycle conflicts.
 
 ```bash
-kubectl config use-context "$VKS_CTX"
+kubectl config use-context "$CI_VKS_CTX"
 kubectl get tektonconfig config
 kubectl get tektontrigger -A
 kubectl get deployments,pods -n tekton-pipelines \
@@ -1472,26 +1380,13 @@ kubectl get crd | grep triggers.tekton.dev
 Expected: Trigger controller, webhook and core interceptors are ready, and the EventListener/TriggerBinding/TriggerTemplate CRDs exist. Our November 2026 lab observed **Tekton Triggers v0.36.0** as part of the managed components; do not pin upstream Triggers v0.34.0 independently. Continue with Section 20.4 to create the application-specific Git webhook Secret and EventListener resources in `cicd`.
 
 
-### 20.4 Create the GitHub webhook secret
+### 20.4 Create the Gitea webhook secret
 
-```
-openssl rand -hex 32
-```
-"6addb375b90c7b68bbe9b1b5365ad6fbec8b1aedb2e87ca973849a5a589abb8c"      # Generate token from terminal using this command and use it while creating the gitea-webhook-secret
- 
-For example, suppose it returns:
-YOUR_RANDOM_SECRET
+Generate a fresh random secret using `openssl rand -hex 32`; store securely and configure the same value on the Git server and in `Secret/gitea-webhook-secret` key `secretToken` in `cicd`. Use [gitea-webhook-secret.yaml](manifest/tekton-catalyst/gitea-webhook-secret.yaml) as an example, not a place to commit the real token. Rotate any previously shared webhook secret.
 
-File 'gitea-webhook-secret.yaml'
-
-YAML: [manifest/tekton-catalyst/gitea-webhook-secret.yaml](manifest/tekton-catalyst/gitea-webhook-secret.yaml)
-
-```
-kubectl apply -f gitea-webhook-secret.yaml
-```
 ### 20.5 EventListener ServiceAccount and RBAC
 
-The EventListener runs with `serviceAccountName: repository-trigger-sa`. It needs permission to read the Triggers resources in `cicd`, read the cluster-scoped Triggers resources (`clusterinterceptors`, `clustertriggerbindings`), and create PipelineRuns.
+The EventListener runs with `serviceAccountName: gitea-trigger-sa`. It needs permission to read the Triggers resources in `cicd`, read the cluster-scoped Triggers resources (`clusterinterceptors`, `clustertriggerbindings`), and create PipelineRuns.
 
 #### 20.5.1 Create ServiceAccount rolebinding and RBAC
 The EventListener needs permission to create PipelineRuns.
@@ -1506,7 +1401,7 @@ YAML: [manifest/tekton-catalyst/gitea-trigger-sa.yaml](manifest/tekton-catalyst/
 | ServiceAccount | `gitea-trigger-sa` in `cicd` |
 
 ```bash
-kubectl apply -f gitea-trigger-sa.yaml
+kubectl apply -f manifest/tekton-catalyst/gitea-trigger-sa.yaml
 ```
 
 #### 20.5.2 Role, RoleBinding, ClusterRole and ClusterRoleBinding
@@ -1524,7 +1419,7 @@ File `gitea-trigger-role.yaml` contains the Role (`repository-trigger-rol`), Rol
 | Subject | ServiceAccount `gitea-trigger-sa` |
 
 ```bash
-kubectl apply -f eventlistener-gitea-rbac.yaml
+kubectl apply -f manifest/tekton-catalyst/eventlistener-gitea-rbac.yaml
 ```
 
 #### 20.5.3 Validation – RBAC
@@ -1561,64 +1456,29 @@ Expected result: all objects exist and every `can-i` answers `yes`.
 
 ### 20.6 TriggerBinding, TriggerTemplate and EventListener
 
-Create the three objects below, then validate them once at the end.
-
 #### 20.6.1 TriggerBinding
 
-File `travelportal-gitea-binding.yaml`:
-
-YAML: [manifest/tekton-catalyst/travelportal-gitea-binding.yaml](manifest/tekton-catalyst/travelportal-gitea-binding.yaml)
-
-| Important argument | Value |
-|---|---|
-| Name | `travelportal-gitea-binding` |
-| `REPO_URL` | `http://10.12.90.62/admin/travelPortal-test-buildpack.git` |
-| `REVISION` | `main` |
-| Payload fields read | `body.ref`, `body.after`, `body.head_commit.message` |
+YAML: [travelportal-gitea-binding.yaml](manifest/tekton-catalyst/travelportal-gitea-binding.yaml). `REPO_URL` comes from `$(body.repository.clone_url)` (source repository), `REVISION` is `main`, and commit message/SHA are captured. The SHA is not used for checkout by the present Pipeline. Do not replace the binding expression with the GitOps URL.
 
 ```bash
-kubectl apply -f travelportal-gitea-binding.yaml
+kubectl apply -f manifest/tekton-catalyst/travelportal-gitea-binding.yaml
 ```
 
 #### 20.6.2 TriggerTemplate
 
-File `travelportal-gitea-template.yaml`:
-
-YAML: [manifest/tekton-catalyst/travelportal-gitea-template.yaml](manifest/tekton-catalyst/travelportal-gitea-template.yaml)
-
-| Important argument | Value |
-|---|---|
-| Name | `travelportal-gitea-template` |
-| `pipelineRef` | `travelportal-pipeline-values-update` |
-| `serviceAccountName` | `tekton-pipeline-sa` |
-| Repository URL | `http://10.12.90.62/admin/travelPortal-test-buildpack.git` |
-| PipelineRun name | `travelportal-build-xxxxx` (generated) |
-| Workspaces | Per-run `source` and `cache` PVCs from StorageClass `lab-gold-storage-policy` |
+YAML: [travelportal-gitea-template.yaml](manifest/tekton-catalyst/travelportal-gitea-template.yaml). Edit generated PipelineRun parameters `MANIFEST_REPO_URL` and `IMAGE` directly. Keep `REPO_URL: $(tt.params.REPO_URL)` and `REVISION: $(tt.params.REVISION)`. Uses `tekton-pipeline-sa`, shared source PVC, temporary cache and registry/signing Secrets. One build at a time.
 
 ```bash
-kubectl apply -f travelportal-gitea-template.yaml
+kubectl apply -f manifest/tekton-catalyst/travelportal-gitea-template.yaml
 ```
 
 #### 20.6.3 EventListener
 
-File `travelportal-gitea-listener.yaml`:
-
-YAML: [manifest/tekton-catalyst/travelportal-gitea-listener.yaml](manifest/tekton-catalyst/travelportal-gitea-listener.yaml)
-
-| Important argument | Value |
-|---|---|
-| Name | `travelportal-gitea-listener` |
-| `serviceAccountName` | `gitea-trigger-sa` |
-| Interceptor | Cluster-scoped `cel` interceptor (main branch only, ignores CI commits) |
-| Binding / Template | `travelportal-gitea-binding` / `travelportal-gitea-template` |
-| `serviceType` | `NodePort` |
-| Application port | `8080` (observed NodePort in this lab: `31877`) |
+YAML: [travelportal-gitea-listener.yaml](manifest/tekton-catalyst/travelportal-gitea-listener.yaml). Edit CEL `body.repository.clone_url` comparison to exactly match the source repository URL in the actual webhook payload. The Git server must advertise a reachable trusted HTTPS clone URL. The filter requires main branch and the intended source repository. The manifest configures NodePort for lab connectivity; restrict access to the Git server and use approved HTTPS ingress for production.
 
 ```bash
-kubectl apply -f travelportal-gitea-listener.yaml
+kubectl apply -f manifest/tekton-catalyst/travelportal-gitea-listener.yaml
 ```
-
-Because the manifest specifies only `serviceType: NodePort`, Kubernetes may assign a different NodePort in another environment, so always confirm the actual value in the validation below.
 
 #### 20.6.4 Validation – TriggerBinding, TriggerTemplate and EventListener
 
@@ -1638,131 +1498,66 @@ Expected result:
 ```text
 EventListener   → AVAILABLE=True, READY=True
 CEL interceptor → present
-Service         → 8080:31877/TCP
+Service         → 8080:<assigned-node-port>/TCP
 Endpoint        → <pod-ip>:8080
 ```
-### 20.7 Expose the EventListener externally and configure the Gitea webhook.
-First check:
-kubectl get svc -n cicd | grep travelportal-gitea-listener
-kubectl get eventlistener travelportal-gitea-listener -n cicd
-kubectl get pods -n cicd | grep travelportal-gitea-listener
- 
-If the EventListener is already externally reachable, configure the GitHub repository webhook with:
-- Payload URL: your external EventListener URL
-- Content type: application/json
-- Secret: the value stored in github-webhook-secret
-- Events: Just the push event
-- Active: enabled
-Then make a small commit/push to main.
+### 20.7 Expose the EventListener and validate reachability
 
-1. Change the Service to NodePort
-
-```
-
-  
-kubectl patch eventlistener travelportal-gitea-listener -n cicd \
-  --type=merge \
-  -p '{"spec":{"resources":{"kubernetesResource":{"serviceType":"NodePort"}}}}'
-```
-   
-Then check:
-
-```
-kubectl get svc el-travelportal-gitea-listener -n cicd -w
-```
-
-Expected:
-
-```
-NAME                              TYPE       CLUSTER-IP      EXTERNAL-IP   PORT(S)
-el-travelportal-gitea-listener   NodePort   198.54.22.125   <none>        8080:31234/TCP,9000:3xxxx/TCP
-```
-
-Url of eventlistner 
-
-```
- http://<NODE-IP>:<NODEPORT>
- http://<NODE-IP>:31234
-```
-
-Verify the Eventlistener URL is reachable
-
-``` 
-curl -v  http://<NODE-IP>:<NODEPORT>
-```
-
-A working EventListener returns `HTTP/1.1 202 Accepted` with a Tekton event ID. This proves the path jumpbox → NodePort → EventListener works, and a new `travelportal-build-xxxxx` PipelineRun appears.
-
-### 20.8 Add the webhook in the repository
-
-Repository:
-
-```text
-http://10.12.90.62/admin/TravelPortal-lab10.git
- 
-```
-
-Open:
-
-```text
-Repository
-  -> Settings
-  -> Webhooks
-  -> Add Webhook
-```
-
-Use:
-
-| Setting | Value |
-|---|---|
-| Target URL | `http://<NODE-IP>:<NODEPORT>` |
-| Method | `POST` |
-| Content type | `application/json` |
-| Event | Push events |
-| Branch | `main` |
-| Secrets | `gitea-webhook-secret` |
-
-Save the webhook.
-
-Note: Make sure your git repository is reachable to target URL
-
-Click the created webhook, navigate to **Recent Deliveries**, and click **Test Push Event** to verify that the webhook is working correctly and triggering the Tekton pipeline.
-
-### 20.9 Pipeline changes for automatic runs
-
-Push the changes to the source repository. This will automatically trigger the pipeline.
-
-```
-git add .
- 
-git commit -m "Your commit message"
- 
-git push origin <branch-name>
-``` 
-
-#### 20.9.1 Repository credentials for update-values
-
-The clone and `update-values` Tasks read the repository credentials from the `username` and `token` keys of the `repo-git-credentials` Secret (created in Section 17.3.1). The token is a Personal Access Token created in the repository server.
-
-## 21. Final Validation – End to End
-
-Then watch the automation:
+The provided EventListener uses NodePort. Discover the assigned port rather than copying a lab IP. Restrict network access to the Git server; prefer approved TLS ingress for non-lab use.
 
 ```bash
-kubectl logs -f deployment/el-travelportal-gitea-listener -n cicd
-kubectl get pipelineruns -n cicd -w
+kubectl get svc el-travelportal-gitea-listener -n cicd
+kubectl get eventlistener travelportal-gitea-listener -n cicd
+kubectl get nodes -o wide
 ```
 
-Expected result:
+Use the actual endpoint reachable from Gitea. A GET request is only a connectivity probe; only a valid authenticated push event can validate triggering. Ensure the webhook endpoint and the repository clone URL are not confused.
 
-```text
-Webhook delivery   → HTTP 202 Accepted
-New PipelineRun    → travelportal-build-xxxxx
-Build              → BuildKit if the repo has a Dockerfile, otherwise Buildpacks
-Pipeline           → clone → detect → build → sign → update-values all succeed
-Self-trigger       → no second PipelineRun after the CI commit
-Harbor             → image digest signed, SBOM attestation present
+### 20.8 Add the webhook in the source repository
+
+Open `travelportal-source` (the repository created in the README), Settings → Webhooks → Add Webhook. Choose the Gitea workflow compatible with the configured interceptor. Configure the actual EventListener endpoint, POST JSON push events for main, and the exact secret value from `gitea-webhook-secret` (not the Secret resource name). Save and inspect Recent Deliveries. Do not configure a CI webhook on `travelportal-gitops`.
+
+### 20.9 Validate automatic runs
+
+Wait for any manual build to finish. Use the existing local source checkout from the README or clone the actual source repository into a fresh directory. For example:
+
+```bash
+git clone https://git.example.com/devops/travelportal-source.git
+cd travelportal-source
+# Make a visible change to web/index.html or web/login.html.
+git add web/index.html web/login.html
+git commit -m "Validate automated TravelPortal build"
+git push origin main
 ```
+
+Check Gitea delivery status and the new PipelineRun. A 202 response is acceptance, not build success. Verify the pipeline completes successfully before making another change.
+
+#### 20.9.1 Verify the GitOps update
+
+Use your existing GitOps checkout (or clone your actual GitOps URL), pull the latest changes and inspect the commit. Example:
+
+```bash
+git clone https://git.example.com/devops/travelportal-gitops.git
+cd travelportal-gitops
+git log -1 --oneline
+git show HEAD -- helm-charts/values.yaml
+```
+
+The successful update changes image repository/tag/digest if the digest differs. A no-op run may produce no new Git commit. Source is not modified by `update-values`.
+
+## 21. Continuous Integration – End-to-End Validation
+
+Verify the PipelineRun succeeded, the build engine matched the source, Harbor contains the digest, and the signature and SBOM attestation verify against that digest. See Section 19.1. Confirm the GitOps repository's `helm-charts/values.yaml` contains that immutable digest. The supplied sample uses Buildpacks by default. Verify one source push does not cause an unintended recursive build. This validates CI, not application delivery.
+
+## Handoff to Continuous Delivery
+
+- [ ] First manual PipelineRun (or authorized triggered run) succeeds.
+- [ ] Harbor contains the image and security artifacts; signature and attestation verify.
+- [ ] Customer GitOps repository contains a valid image digest and actual Gateway/hostname/pull Secret settings.
+- [ ] Application cluster has Harbor pull access and trusted CA.
+- [ ] Record PipelineRun, image digest and GitOps commit.
+
+Continue to [Part 2 — Argo CD](./argocd_vks.md). Argo CD consumes the same GitOps clone URL configured as `MANIFEST_REPO_URL`. The application cluster is a separate destination and CI does not need its deployment credentials. Return to the [README end-to-end validation](./README.md#end-to-end-validation) after initial deployment.
 
 ## 22. Conclusion
 
