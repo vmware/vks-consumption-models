@@ -77,6 +77,7 @@ VCF 9.1.1 Supervisor
 - An administrator can register and install Supervisor Services, and has appropriate namespace permissions.
 - VCF Software Depot/system registry delivers Supervisor Service artifacts in **online VCF 9.1.x**. For an air-gapped deployment, use the published offline workflow and its **legacy/air-gapped** service manifest; do not substitute a public upstream Argo CD manifest.
 - Reachability: workstation → Supervisor API and Argo CD UI; Argo CD → internal Git; Argo CD → VKS API; VKS → Harbor.
+- Ensure the dedicated application VKS cluster is provisioned before proceeding with cluster registration and application deployment. Refer to [VKS cluster provisioning](./README.md#provision-vks-clusters) in the main README.
 - A reachable approved GitOps repository and appropriate read credentials are available.
 - The VKS cluster and its target application namespace are provisioned. The Argo CD namespace and VKS application namespace are separate.
 - For automated HTTPS certificates: **Supervisor-side** cert-manager, an Issuer or ClusterIssuer, and functional DNS-01 credentials. Let's Encrypt requires a publicly delegated DNS zone even if the gateway VIP is private. A `.local` name is not eligible for a public Let's Encrypt certificate.
@@ -245,7 +246,7 @@ spec:
           cloudflare:
             apiTokenSecretRef:
               name: cloudflare-api-token-secret-argocd
-              key: api-token
+              key: <api-token>
 ---
 apiVersion: cert-manager.io/v1
 kind: Certificate
@@ -258,7 +259,7 @@ spec:
     name: letsencrypt-cloudflare
     kind: Issuer
   dnsNames:
-    - argocd.k8slabs.com
+    - <argocd.example.com>
 ```
 
 Replace the example email/hostname; control a publicly delegated DNS zone for DNS-01. Do **not** commit tokens or private keys to Git.
@@ -272,7 +273,6 @@ kubectl get certificaterequests,orders,challenges -n "$ARGO_NS"
 kubectl get secret argocd-tls-secret -n "$ARGO_NS"
 ```
 
-**Previous lab troubleshooting:** Supervisor-side cert-manager encountered DNS-01 recursive resolution/timeouts (distinct from the VKS Tekton cert-manager configuration). Diagnose `Certificate` → `Order` → `Challenge`, DNS delegation and accessible DNS servers. Do not patch a VMware-managed Supervisor controller without change approval. For initial GitOps validation you can first use the Argo CD Operator-generated self-signed certificate or a pre-approved internal certificate, then implement trusted public TLS.
 
 ### 8.2 Configure TLS using a Secret reference (preferred over inline key)
 
@@ -290,7 +290,7 @@ spec:
   version: 3.5.3+vmware.1-vks.1
   enableLoadBalancer: true
   serverSideDiff: true
-  url: https://argocd.k8slabs.com
+  url: <https://argocd.example.com>
   server:
     tlsCert:
       secretRef:
@@ -307,7 +307,7 @@ kubectl explain argocd.spec.server.tlsCert.secretRef
 kubectl apply --dry-run=server -f argocd-instance.yaml
 kubectl apply -f argocd-instance.yaml
 kubectl get svc argocd-server -n "$ARGO_NS"
-curl -Iv https://argocd.k8slabs.com/
+curl -Iv https://argocd.example.com/
 ```
 
 The old example `argocd.apps.company.local` is an **internal-only example**, not a viable name for publicly trusted Let's Encrypt issuance. Ensure the DNS record resolves to your assigned ingress/LB address and the certificate covers that hostname. Protect the UI behind approved authentication and network controls.
@@ -349,7 +349,7 @@ vcf plugin install argocd
 Use the plugin for normal Argo CD management. Authenticate with local credentials in a lab or SSO when configured and authorized:
 
 ```bash
-vcf argocd login argocd.k8slabs.com --username admin
+vcf argocd login argocd.example.com --username admin
 # Or if SSO is configured and supported in your environment:
 # vcf argocd login argocd.k8slabs.com --sso
 vcf argocd cluster list
@@ -417,10 +417,10 @@ For an existing environment that uses the old process:
 ```bash
 kubectl --kubeconfig ~/.kube/config config get-contexts
 kubectl --context "$VKS_CTX" get nodes
-vcf argocd login argocd.k8slabs.com --username admin
+vcf argocd login argocd.example.com --username admin
 vcf argocd cluster add "$VKS_CTX" \
   --kubeconfig ~/.kube/config \
-  --server argocd.k8slabs.com
+  --server argocd.example.com
 vcf argocd cluster list
 ```
 
@@ -433,7 +433,8 @@ This remains **continuous delivery**; Tekton is responsible for image build, SBO
 ```bash
 vcf argocd repo list
 # Example only: supply the actual approved GitOps repository and credentials
-vcf argocd repo add 'https://gitea.lab12.k8slabs.com/admin/k8s-manifests-lab11.git' \
+| GitOps Git clone URL | `https://git.example.com/devops/travelportal-gitops.git` |
+vcf argocd repo add '' \
   --username '<GIT_USERNAME>' \
   --password '<GIT_ACCESS_TOKEN>'
 vcf argocd repo list
@@ -493,7 +494,7 @@ The Application below is an **example**. Obtain the real repository path, revisi
 
 ### 13.1 UI workflow
 
-1. Open `https://argocd.k8slabs.com` (or your actual hostname), log in and choose **Applications → NEW APP**.
+1. Open `https://argocd.example.com` (or your actual hostname), log in and choose **Applications → NEW APP**.
 2. Name `travelportal`; select an appropriate **AppProject** (use `default` only for a lab).
 3. Source: approved GitOps repository, `main`, the `helm-charts` directory (or correct path).
 4. Destination: **registered VKS cluster**, namespace `travelportal`.
@@ -518,7 +519,7 @@ kubectl get gateway,httproute -n travelportal
 
 ## Official references and verification sources
 
-1. [Broadcom Argo CD Service API — current custom-resource schema](https://developer.broadcom.com/xapis/argocd-service-api/latest/api-docs.html) (for `ArgoCD`, `ArgoCDVersion`, `ManagedEntity`, TLS Secret reference and Notifications).
+1. [Broadcom Argo CD Official Documentation](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-service-administration-and-development/9-1/using-argo-cd-service/deploying-and-managing-an-argo-cd-instance-as-a-supervisor-service.html) (for `ArgoCD`, `ArgoCDVersion`, `ManagedEntity`).
 2. [vSphere Supervisor Services catalog / installation](https://vsphere-tmm.github.io/Supervisor-Services/) (service download, versioned/legacy YAML guidance and compatibility gate).
 3. [ArgoCD Supervisor Service 1.2.0 release notes](https://vsphere-tmm.github.io/Supervisor-Services/argocd-service/release-notes-v1.2.0.html) (Supported bridge-version behavior, ManagedEntity and internal Supervisor connectivity).
 4. [Broadcom Support Portal](https://support.broadcom.com/) (approved service YAML, release notes and VCF CLI/plugin bundles; entitlements may be required).

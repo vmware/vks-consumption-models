@@ -7,7 +7,7 @@ replicaCount: 1
 
 # This sets the container image more information can be found here: https://kubernetes.io/docs/concepts/containers/images/
 image:
-  repository: harbor11.lab11.sunfire.lab/cicd/travelportal
+  repository: harbor.example.com/cicd/travelportal
   # This sets the pull policy for images.
   pullPolicy: IfNotPresent
   # Overrides the image tag whose default is the chart appVersion.
@@ -178,12 +178,12 @@ httpRoute:
 
   parentRefs:
     - name: travelportal-gateway
-      namespace: travelportal-lab10
+      namespace: travelportal
       group: gateway.networking.k8s.io
       kind: Gateway
 
   hostnames:
-    - travelportal.vks.lab10.k8slabs.com
+    - travelportal.example.com
 
   rules:
     - matches:

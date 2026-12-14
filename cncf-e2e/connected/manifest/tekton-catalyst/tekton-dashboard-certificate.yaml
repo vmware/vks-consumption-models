@@ -9,4 +9,4 @@ spec:
     name: letsencrypt-prod
     kind: ClusterIssuer
   dnsNames:
-    - tekton.k8slabs.com
+    - <tekton.example.com>

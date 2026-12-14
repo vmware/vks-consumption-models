@@ -6,7 +6,7 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
-  storageClassName: lab-gold-storage-policy-latebinding
+  storageClassName: <your-storage-class>
   resources:
     requests:
       storage: 1Gi

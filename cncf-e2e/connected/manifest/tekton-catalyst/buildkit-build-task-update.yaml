@@ -46,7 +46,7 @@ spec:
 
         # Fetch and trust Harbor CA cert
         apk add --no-cache openssl ca-certificates 2>/dev/null || true
-        openssl s_client -connect lab25-harbor.lab25.sunfire.lab:443 \
+        openssl s_client -connect harbor.example.com:443 \
           -showcerts </dev/null 2>/dev/null \
           | awk '/BEGIN CERTIFICATE/,/END CERTIFICATE/' \
           > /usr/local/share/ca-certificates/harbor-ca.crt
@@ -54,11 +54,11 @@ spec:
 
         # Create docker config with Harbor credentials
         mkdir -p /tmp/dockerconfig
-        HARBOR_AUTH=$(echo -n "admin:VMware1!" | base64 | tr -d '\n')
+        HARBOR_AUTH=$(echo -n "<username>:<password>" | base64 | tr -d '\n')
         cat > /tmp/dockerconfig/config.json <<EOF
         {
           "auths": {
-            "lab25-harbor.lab25.sunfire.lab": {
+            "harbor.example.com": {
               "auth": "${HARBOR_AUTH}"
             }
           }
@@ -68,7 +68,7 @@ spec:
         cd "$(workspaces.source.path)"
         echo "Creating BuildKit configuration..."
         cat > /tmp/buildkitd.toml <<EOF
-        [registry."lab25-harbor.lab25.sunfire.lab"]
+        [registry."harbor.example.com"]
           insecure = true
         EOF
 

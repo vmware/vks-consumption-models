@@ -5,7 +5,7 @@ deployment:
     - --source=gateway-httproute            # Enables ExternalDNS to watch Gateway API resources
     - --registry=txt
     - --txt-owner-id=vks-external-dns
-    - --domain-filter=lab10.k8slabs.com    # Restricts DNS record management to the specified domain.
+    - --domain-filter=<your-domain-example.com>  # Restricts DNS record management to the specified domain.
     - --provider=cloudflare
 
   env:

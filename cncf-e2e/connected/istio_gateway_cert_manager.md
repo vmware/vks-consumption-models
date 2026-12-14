@@ -1,6 +1,10 @@
 
 # Istio Gateway, HTTPRoute and cert-manager Implementation Runbook on VKS
 
+[Home](./README.md) | [Argo CD application preparation](./argocd_vks.md#12-prepare-the-travelportal-vks-workload)
+
+For this reference implementation, use the **application VKS cluster**, not the CI cluster. The GitOps Helm chart owns TravelPortal Deployment, Service and HTTPRoute. Use this guide for cluster add-ons, Certificate, Gateway and DNS; skip manual application Service/HTTPRoute creation unless deliberately running a standalone test.
+
 **Implementation Runbook | Broadcom VCF / VKS**
 
 **VCF CLI • VKS Add-on Management • VKS Standard Packages • Gateway API**
@@ -54,10 +58,10 @@ Client
 export VKS_CLUSTER_NAME=<TARGET_VKS_CLUSTER_NAME>
 export VKS_CLUSTER_NAMESPACE=<TARGET_VKS_CLUSTER_NAMESPACE>
 
-export APP_NAMESPACE=cicd
-export APP_HOSTNAME=travelportal.lab25.sunfire.lab
-export APP_SERVICE_NAME=travelportal-svc
-export APP_SERVICE_PORT=8080
+export APP_NAMESPACE=travelportal
+export APP_HOSTNAME=travelportal.example.com
+export APP_SERVICE_NAME=travelportal-todo-app  # verify actual Helm-rendered Service
+export APP_SERVICE_PORT=80  # match chart service.port
 
 export TLS_SECRET_NAME=travelportal-tls-cert
 export GATEWAY_NAME=travelportal-gateway
@@ -74,7 +78,7 @@ export HTTPROUTE_NAME=travelportal-route
 - VKS add-on repository is available for cert-manager.
 - VKS package repository is available for Istio.
 - Gateway API CRDs are present or approved for installation.
-- Application Deployment and Service are available in the target namespace.
+- For application routing verification, Deployment and Service are available after Argo CD sync; they are not required for Gateway preparation.
 - Enterprise DNS team can create the application DNS record.
 
 ---
@@ -224,6 +228,8 @@ istiod is Running and GatewayClass istio is available.
 
 ## 11. Create Application Namespace and Service
 
+Create the namespace before scoped registration. For this reference implementation, defer Service checks until Argo CD creates it; do not create a second Service.
+
 ```bash
 kubectl create namespace ${APP_NAMESPACE}
 ```
@@ -240,7 +246,7 @@ kubectl get endpoints ${APP_SERVICE_NAME} -n ${APP_NAMESPACE}
 
 ## 12. Create ClusterIssuer
 
-Use the enterprise/private CA issuer for production. The self-signed bootstrap below is for non-production validation only.
+Use the approved enterprise/public CA issuer for production. The self-signed bootstrap below is for non-production validation only; explicitly trust its certificate in your test client (e.g., `curl --cacert /path/to/approved-test-ca.pem`), not with a TLS bypass.
 
 ```bash
 cat > clusterissuer.yaml <<'EOF'
@@ -331,6 +337,8 @@ kubectl describe gateway ${GATEWAY_NAME} -n ${APP_NAMESPACE}
 
 ## 15. Create HTTPRoute
 
+**Skip this manual creation for the TravelPortal GitOps workflow.** Edit the HTTPRoute settings in the customer GitOps `helm-charts/values.yaml`. Argo CD creates the route. Use the following example only for a standalone test with its own Service.
+
 ```bash
 cat > httproute.yaml <<EOF
 apiVersion: gateway.networking.k8s.io/v1
@@ -381,7 +389,7 @@ ${APP_HOSTNAME} A <GATEWAY_LOADBALANCER_IP>
 ```bash
 nslookup ${APP_HOSTNAME}
 
-curl -vk https://${APP_HOSTNAME}
+curl -v https://${APP_HOSTNAME}
 
 openssl s_client \
   -connect ${APP_HOSTNAME}:443 \
@@ -392,8 +400,7 @@ openssl s_client \
 If DNS is not configured yet, test with the Gateway IP and Host header.
 
 ```bash
-curl -vk https://<GATEWAY_LOADBALANCER_IP> \
-  -H "Host: ${APP_HOSTNAME}"
+curl -v --resolve "${APP_HOSTNAME}:443:<GATEWAY_LOADBALANCER_IP>" "https://${APP_HOSTNAME}"
 ```
 
 ---
@@ -411,7 +418,7 @@ curl -vk https://<GATEWAY_LOADBALANCER_IP> \
 | Gateway | `kubectl get gateway ${GATEWAY_NAME} -n ${APP_NAMESPACE}` | Accepted=True / Programmed=True |
 | HTTPRoute | `kubectl get httproute ${HTTPROUTE_NAME} -n ${APP_NAMESPACE}` | Accepted=True |
 | Application Service | `kubectl get endpoints ${APP_SERVICE_NAME} -n ${APP_NAMESPACE}` | Endpoints populated |
-| Application Access | `curl -vk https://${APP_HOSTNAME}` | Application response returned |
+| Application Access | `curl -v https://${APP_HOSTNAME}` | Application response returned |
 
 ---
 

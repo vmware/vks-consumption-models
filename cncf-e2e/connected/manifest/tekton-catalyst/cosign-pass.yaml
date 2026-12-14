@@ -5,4 +5,4 @@ metadata:
   namespace: cicd
 type: Opaque
 stringData:
-  password: ""
+  password: "<COSIGN_PASSWORD>"

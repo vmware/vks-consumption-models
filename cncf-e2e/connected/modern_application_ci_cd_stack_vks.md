@@ -1,4 +1,8 @@
-## Modern Applications CI/CD Stack on VKS 
+## Modern Applications CI/CD Stack on VKS
+
+[Start here — implementation roadmap](./README.md)
+
+The connected reference design uses two separate VKS clusters: CI and application runtime, with Supervisor-hosted Harbor and Argo CD. The customer prepares independent source and GitOps repositories from the samples. See the README logical view for the concrete topology. 
 This Architecture and Design Document defines the continuous integration and continuous 
 delivery (CI/CD) software delivery stack for modern microservice applications running on 
 vSphere Kubernetes Service (VKS). 
@@ -15,7 +19,7 @@ native Kubernetes abstractions that scale dynamically with workloads.
 clusters continuously reconciles with the desired state declared in Git repositories. 
 ● Reduced Developer Overhead: Support Dockerfile-less builds via Cloud Native 
 Buildpacks while allowing fallback to BuildKit for explicit Dockerfile requirements. 
-● Enterprise-Grade Governance and Security: Enforce artifact vulnerability scanning, 
+● Enterprise-Grade Governance and Security: Enable artifact security evidence and evaluate vulnerability scanning and verification policies separately; 
 container image signing, automated TLS certificate management, and dynamic DNS 
 registration prior to deployment. 
 ● Gateway API Alignment: Align L7 ingress traffic routing with Kubernetes Gateway API 
