@@ -1,0 +1,250 @@
+# Redis/Sentinel and disruption budgets for HA only.
+# Apply through kustomization.yaml; see README.md for the stage selector.
+apiVersion: v1
+kind: Service
+metadata:
+  name: openwebui-redis-headless
+  labels:
+    openwebui.example/stage: stack
+    app.kubernetes.io/part-of: openwebui
+    openwebui.example/ha-only: 'true'
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: openwebui-redis
+  ports:
+  - name: redis
+    port: 6379
+  - name: sentinel
+    port: 26379
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: openwebui-redis
+  labels:
+    openwebui.example/stage: stack
+    app.kubernetes.io/part-of: openwebui
+    openwebui.example/ha-only: 'true'
+spec:
+  serviceName: openwebui-redis-headless
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: openwebui-redis
+  template:
+    metadata:
+      labels:
+        app: openwebui-redis
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 90
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                app: openwebui-redis
+            topologyKey: kubernetes.io/hostname
+      containers:
+      - name: redis
+        image: redis-image
+        command:
+        - sh
+        - /ha/redis-start.sh
+        - redis
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        env:
+        - name: REDIS_MAXMEMORY
+          value: 768mb
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: openwebui-config
+              key: REDIS_PASSWORD
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: CLUSTER_DOMAIN
+          value: cluster.local
+        ports:
+        - name: redis
+          containerPort: 6379
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            memory: 1Gi
+        startupProbe:
+          exec:
+            command:
+            - sh
+            - -ec
+            - REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping | grep -q PONG
+          periodSeconds: 5
+          failureThreshold: 60
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - -ec
+            - REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping | grep -q PONG
+          periodSeconds: 5
+          timeoutSeconds: 3
+        livenessProbe:
+          exec:
+            command:
+            - sh
+            - -ec
+            - REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping | grep -q PONG
+          periodSeconds: 15
+          timeoutSeconds: 3
+          failureThreshold: 5
+        volumeMounts:
+        - name: scripts
+          mountPath: /ha
+          readOnly: true
+        - name: data
+          mountPath: /data
+      - name: sentinel
+        image: redis-image
+        command:
+        - sh
+        - /ha/redis-start.sh
+        - sentinel
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        env:
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: openwebui-config
+              key: REDIS_PASSWORD
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: CLUSTER_DOMAIN
+          value: cluster.local
+        ports:
+        - name: sentinel
+          containerPort: 26379
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            memory: 128Mi
+        startupProbe:
+          exec:
+            command:
+            - sh
+            - -ec
+            - REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli -p 26379 ping | grep -q PONG
+          periodSeconds: 5
+          failureThreshold: 60
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - -ec
+            - REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli -p 26379 ping | grep -q PONG
+          periodSeconds: 5
+          timeoutSeconds: 3
+        livenessProbe:
+          exec:
+            command:
+            - sh
+            - -ec
+            - REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli -p 26379 ping | grep -q PONG
+          periodSeconds: 15
+          timeoutSeconds: 3
+          failureThreshold: 5
+        volumeMounts:
+        - name: scripts
+          mountPath: /ha
+          readOnly: true
+        - name: data
+          mountPath: /data
+      volumes:
+      - name: scripts
+        configMap:
+          name: openwebui-scripts
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      storageClassName: SET_STORAGE_CLASS
+      resources:
+        requests:
+          storage: 2Gi
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: openwebui-redis
+  labels:
+    openwebui.example/stage: stack
+    app.kubernetes.io/part-of: openwebui
+    openwebui.example/ha-only: 'true'
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: openwebui-redis
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: docling-serve
+  labels:
+    openwebui.example/stage: stack
+    app.kubernetes.io/part-of: openwebui
+    openwebui.example/ha-only: 'true'
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: docling-serve
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: openwebui
+  labels:
+    openwebui.example/stage: stack
+    app.kubernetes.io/part-of: openwebui
+    openwebui.example/ha-only: 'true'
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: openwebui

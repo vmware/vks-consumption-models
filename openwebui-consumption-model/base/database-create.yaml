@@ -1,0 +1,67 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: openwebui-db-create
+  labels:
+    openwebui.example/stage: database
+    app.kubernetes.io/part-of: openwebui
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        app: openwebui-db-create
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: create
+        image: openwebui-validation-image
+        command:
+        - python
+        - /ha/create-database.py
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        envFrom:
+        - secretRef:
+            name: openwebui-config
+        - configMapRef:
+            name: openwebui-settings
+        env:
+        - name: HOME
+          value: /runtime
+        volumeMounts:
+        - name: scripts
+          mountPath: /ha
+          readOnly: true
+        - name: runtime
+          mountPath: /runtime
+        - name: trust
+          mountPath: /trust
+          readOnly: true
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 512Mi
+      volumes:
+      - name: scripts
+        configMap:
+          name: openwebui-scripts
+      - name: runtime
+        emptyDir: {}
+      - name: trust
+        configMap:
+          name: openwebui-trust

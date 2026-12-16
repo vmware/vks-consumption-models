@@ -1,0 +1,59 @@
+# Render from settings.env with kubectl --dry-run=client; do not apply this template directly.
+{{- $prefix := .data.CLUSTER_NAME_PREFIX }}
+{{- if or (lt (len $prefix) 1) (gt (len $prefix) 40) }}
+{{- .data.ERROR_CLUSTER_NAME_PREFIX_MUST_HAVE_1_TO_40_CHARACTERS }}
+{{- end }}
+apiVersion: addons.kubernetes.vmware.com/v1alpha1
+kind: AddonInstall
+metadata:
+  name: {{ printf "%q" (printf "%s-openwebui-vks-cert-manager" $prefix) }}
+  labels:
+    openwebui.example/addon: cert-manager
+spec:
+  addonRef:
+    name: cert-manager
+  clusters:
+  - selector:
+      matchLabels:
+        cluster.x-k8s.io/cluster-name: {{ printf "%q" (printf "%s-openwebui-vks" $prefix) }}
+---
+apiVersion: addons.kubernetes.vmware.com/v1alpha1
+kind: AddonConfig
+metadata:
+  name: {{ printf "%q" (printf "%s-openwebui-vks-contour" $prefix) }}
+  labels:
+    openwebui.example/addon: contour
+spec:
+  values:
+    infrastructure_provider: vsphere
+    namespace: tanzu-system-ingress
+    contour:
+      replicas: 2
+      configFileContents:
+        envoy-service-name: envoy
+        envoy-service-namespace: tanzu-system-ingress
+        timeouts:
+          stream-idle-timeout: 1800s
+    envoy:
+      service:
+        type: LoadBalancer
+        externalTrafficPolicy: Cluster
+        annotations: {}
+      hostPorts:
+        enable: false
+      hostNetwork: false
+---
+apiVersion: addons.kubernetes.vmware.com/v1alpha1
+kind: AddonInstall
+metadata:
+  name: {{ printf "%q" (printf "%s-openwebui-vks-contour" $prefix) }}
+  labels:
+    openwebui.example/addon: contour
+spec:
+  addonRef:
+    name: contour
+  clusters:
+  - selector:
+      matchLabels:
+        cluster.x-k8s.io/cluster-name: {{ printf "%q" (printf "%s-openwebui-vks" $prefix) }}
+  addonConfigNameTemplate: {{ printf "%q" (printf "%s-openwebui-vks-contour" $prefix) }}

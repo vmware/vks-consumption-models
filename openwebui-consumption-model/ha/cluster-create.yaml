@@ -1,0 +1,83 @@
+# Render from settings.env with kubectl --dry-run=client; do not apply this template directly.
+{{- $prefix := .data.CLUSTER_NAME_PREFIX }}
+{{- if or (lt (len $prefix) 1) (gt (len $prefix) 40) }}
+{{- .data.ERROR_CLUSTER_NAME_PREFIX_MUST_HAVE_1_TO_40_CHARACTERS }}
+{{- end }}
+{{- if not .data.CLUSTER_STORAGE_CLASS }}
+{{- .data.ERROR_CLUSTER_STORAGE_CLASS_REQUIRED }}
+{{- end }}
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  labels:
+    cluster.x-k8s.io/cluster-name: {{ printf "%q" (printf "%s-openwebui-vks" $prefix) }}
+  name: {{ printf "%q" (printf "%s-openwebui-vks" $prefix) }}
+spec:
+  clusterNetwork:
+    pods:
+      cidrBlocks:
+      - 10.95.0.0/16
+    serviceDomain: cluster.local
+    services:
+      cidrBlocks:
+      - 10.96.0.0/12
+  topology:
+    classRef:
+      name: builtin-generic-v3.7.0
+      namespace: vmware-system-vks-public
+    controlPlane:
+      metadata:
+        labels:
+          openwebui.example/node-group: cp-node
+        annotations:
+          run.tanzu.vmware.com/resolve-os-image: os-name=ubuntu,os-version=24.04
+      replicas: 3
+    variables:
+    - name: vmClass
+      value: best-effort-large
+    - name: storageClass
+      value: {{ printf "%q" .data.CLUSTER_STORAGE_CLASS }}
+{{- with (index .data "CLUSTER_REGISTRY_CA_BASE64") }}
+    - name: osConfiguration
+      value:
+        trust:
+          additionalTrustedCAs:
+          - caCert:
+              content: |
+                -----BEGIN CERTIFICATE-----
+                {{ . }}
+                -----END CERTIFICATE-----
+{{- end }}
+    - name: kubernetes
+      value:
+        certificateRotation:
+          enabled: true
+          renewalDaysBeforeExpiry: 90
+    - name: bootstrapAddons
+      value:
+        cniRef:
+          name: antrea
+          namespace: vmware-system-vks-public
+    version: v1.36.2+vmware.2
+    workers:
+      machineDeployments:
+      - class: node-pool
+        metadata:
+          annotations:
+            run.tanzu.vmware.com/resolve-os-image: os-name=ubuntu,os-version=24.04
+        name: nodes
+        replicas: 3
+        variables:
+          overrides:
+          - name: vmClass
+            value: best-effort-xlarge
+          - name: volumes
+            value:
+            - capacity: 50Gi
+              mountPath: /var/lib/containerd
+              name: containerd
+              storageClass: {{ printf "%q" .data.CLUSTER_STORAGE_CLASS }}
+            - capacity: 80Gi
+              mountPath: /var/lib/kubelet
+              name: kubelet
+              storageClass: {{ printf "%q" .data.CLUSTER_STORAGE_CLASS }}

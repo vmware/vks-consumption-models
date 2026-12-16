@@ -1,0 +1,498 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: docling-serve
+  labels:
+    openwebui.example/stage: stack
+    app.kubernetes.io/part-of: openwebui
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: docling-serve
+  template:
+    metadata:
+      labels:
+        app: docling-serve
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: docling
+        image: docling-image
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        env:
+        - name: UVICORN_HOST
+          value: 0.0.0.0
+        - name: UVICORN_PORT
+          value: '5001'
+        - name: UVICORN_WORKERS
+          value: '1'
+        - name: DOCLING_DEVICE
+          value: cpu
+        - name: DOCLING_NUM_THREADS
+          value: '4'
+        - name: OMP_NUM_THREADS
+          value: '4'
+        - name: DOCLING_SERVE_ENG_LOC_NUM_WORKERS
+          value: '1'
+        - name: DOCLING_SERVE_LOAD_MODELS_AT_BOOT
+          value: 'true'
+        - name: DOCLING_SERVE_ENABLE_UI
+          value: 'false'
+        - name: DOCLING_SERVE_MAX_SYNC_WAIT
+          value: '1800'
+        - name: DOCLING_SERVE_MAX_DOCUMENT_TIMEOUT
+          value: '1800'
+        - name: DOCLING_SERVE_SCRATCH_PATH
+          value: /tmp/docling
+        ports:
+        - name: http
+          containerPort: 5001
+        resources:
+          requests:
+            cpu: '2'
+            memory: 4Gi
+          limits:
+            cpu: '4'
+            memory: 8Gi
+        startupProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 90
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 15
+          timeoutSeconds: 5
+          failureThreshold: 5
+        volumeMounts:
+        - name: scratch
+          mountPath: /tmp
+      volumes:
+      - name: scratch
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: docling-serve
+  labels:
+    openwebui.example/stage: stack
+    app.kubernetes.io/part-of: openwebui
+spec:
+  selector:
+    app: docling-serve
+  ports:
+  - name: http
+    port: 5001
+    targetPort: http
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: openwebui-wait
+  labels:
+    openwebui.example/stage: stack
+    app.kubernetes.io/part-of: openwebui
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: openwebui-wait
+  labels:
+    openwebui.example/stage: stack
+    app.kubernetes.io/part-of: openwebui
+rules:
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  resourceNames:
+  - openwebui-bootstrap
+  verbs:
+  - get
+- apiGroups:
+  - ''
+  resources:
+  - pods
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: openwebui-wait
+  labels:
+    openwebui.example/stage: stack
+    app.kubernetes.io/part-of: openwebui
+subjects:
+- kind: ServiceAccount
+  name: openwebui-wait
+  namespace: openwebui
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: openwebui-wait
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: openwebui
+  labels:
+    openwebui.example/stage: stack
+    app.kubernetes.io/part-of: openwebui
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: openwebui
+  template:
+    metadata:
+      labels:
+        app: openwebui
+    spec:
+      serviceAccountName: openwebui-wait
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+      - name: wait-bootstrap-and-cache
+        image: openwebui-image
+        command:
+        - python
+        - /ha/wait-bootstrap.py
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 512Mi
+        volumeMounts:
+        - name: scripts
+          mountPath: /ha
+          readOnly: true
+        - name: wait-token
+          mountPath: /ha-token
+          readOnly: true
+        - name: cache
+          mountPath: /ha-cache
+        envFrom:
+        - secretRef:
+            name: openwebui-config
+        - configMapRef:
+            name: openwebui-settings
+        env:
+        - name: PYTHONPATH
+          value: /app/backend
+        - name: HOME
+          value: /runtime
+        - name: STATIC_DIR
+          value: /runtime/static
+        - name: ENABLE_DB_MIGRATIONS
+          value: 'False'
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+      containers:
+      - name: openwebui
+        image: openwebui-image
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        envFrom:
+        - secretRef:
+            name: openwebui-config
+        - configMapRef:
+            name: openwebui-settings
+        env:
+        - name: ENABLE_RETRIEVAL_QUERY_GENERATION
+          value: 'true'
+        - name: CORS_ALLOW_ORIGIN
+          value: https://$(OPENWEBUI_HOSTNAME)
+        - name: PYTHONPATH
+          value: /app/backend
+        - name: HOME
+          value: /runtime
+        - name: STATIC_DIR
+          value: /runtime/static
+        - name: ENABLE_DB_MIGRATIONS
+          value: 'False'
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        ports:
+        - name: http
+          containerPort: 8080
+        resources:
+          requests:
+            cpu: 500m
+            memory: 2Gi
+          limits:
+            memory: 8Gi
+        startupProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 90
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 15
+          timeoutSeconds: 5
+          failureThreshold: 5
+        volumeMounts:
+        - name: scripts
+          mountPath: /ha
+          readOnly: true
+        - name: runtime
+          mountPath: /runtime
+        - name: data
+          mountPath: /app/backend/data
+        - name: trust
+          mountPath: /trust
+          readOnly: true
+        - name: cache
+          mountPath: /app/backend/data/cache
+        command:
+        - python
+        - /ha/check.py
+        - serve
+      volumes:
+      - name: scripts
+        configMap:
+          name: openwebui-scripts
+      - name: runtime
+        emptyDir: {}
+      - name: data
+        persistentVolumeClaim:
+          claimName: openwebui-data
+      - name: trust
+        configMap:
+          name: openwebui-trust
+      - name: cache
+        emptyDir: {}
+      - name: wait-token
+        projected:
+          sources:
+          - serviceAccountToken:
+              path: token
+              expirationSeconds: 3600
+          - configMap:
+              name: kube-root-ca.crt
+              items:
+              - key: ca.crt
+                path: ca.crt
+          - downwardAPI:
+              items:
+              - path: namespace
+                fieldRef:
+                  fieldPath: metadata.namespace
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: openwebui
+  labels:
+    openwebui.example/stage: stack
+    app.kubernetes.io/part-of: openwebui
+spec:
+  selector:
+    app: openwebui
+  ports:
+  - name: http
+    port: 8080
+    targetPort: http
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: openwebui-data
+  labels:
+    openwebui.example/stage: stack
+    app.kubernetes.io/part-of: openwebui
+spec:
+  accessModes:
+  - ReadWriteOnce
+  storageClassName: SET_STORAGE_CLASS
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: openwebui-bootstrap
+  labels:
+    openwebui.example/stage: stack
+    app.kubernetes.io/part-of: openwebui
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 2400
+  template:
+    metadata:
+      labels:
+        app: openwebui-bootstrap
+    spec:
+      serviceAccountName: openwebui-wait
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: bootstrap
+        image: openwebui-image
+        command:
+        - python
+        - /ha/check.py
+        - bootstrap
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        envFrom:
+        - secretRef:
+            name: openwebui-config
+        - configMapRef:
+            name: openwebui-settings
+        env:
+        - name: PYTHONPATH
+          value: /app/backend
+        - name: HOME
+          value: /runtime
+        - name: STATIC_DIR
+          value: /runtime/static
+        - name: ENABLE_DB_MIGRATIONS
+          value: 'False'
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        volumeMounts:
+        - name: scripts
+          mountPath: /ha
+          readOnly: true
+        - name: runtime
+          mountPath: /runtime
+        - name: data
+          mountPath: /app/backend/data
+        - name: trust
+          mountPath: /trust
+          readOnly: true
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            memory: 3Gi
+      volumes:
+      - name: scripts
+        configMap:
+          name: openwebui-scripts
+      - name: runtime
+        emptyDir: {}
+      - name: data
+        emptyDir: {}
+      - name: trust
+        configMap:
+          name: openwebui-trust
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: openwebui
+  labels:
+    openwebui.example/stage: stack
+    app.kubernetes.io/part-of: openwebui
+  annotations:
+    projectcontour.io/websocket-routes: /
+    projectcontour.io/response-timeout: 1800s
+    ingress.kubernetes.io/force-ssl-redirect: 'true'
+spec:
+  ingressClassName: contour
+  tls:
+  - hosts:
+    - webui.example.com
+    secretName: openwebui-tls
+  rules:
+  - host: webui.example.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: openwebui
+            port:
+              number: 8080

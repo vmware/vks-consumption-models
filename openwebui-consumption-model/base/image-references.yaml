@@ -1,0 +1,17 @@
+# Inert pre-check input: never creates running pods or pulls images.
+# images: transforms these ordinary image fields together with the workloads.
+apiVersion: v1
+kind: PodTemplate
+metadata:
+  name: openwebui-image-references
+  labels:
+    openwebui.example/stage: shared
+    app.kubernetes.io/part-of: openwebui
+template:
+  spec:
+    restartPolicy: Never
+    containers:
+    - name: openwebui
+      image: openwebui-image
+    - name: docling
+      image: docling-image

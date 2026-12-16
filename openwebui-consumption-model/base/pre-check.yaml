@@ -1,0 +1,226 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openwebui
+  labels:
+    openwebui.example/stage: shared
+    app.kubernetes.io/part-of: openwebui
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: openwebui-pre
+  labels:
+    openwebui.example/stage: pre
+    app.kubernetes.io/part-of: openwebui
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: openwebui-pre
+  labels:
+    openwebui.example/stage: pre
+    app.kubernetes.io/part-of: openwebui
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - pods
+  - persistentvolumeclaims
+  verbs:
+  - create
+  - get
+  - list
+  - delete
+- apiGroups:
+  - ''
+  resources:
+  - secrets
+  verbs:
+  - get
+- apiGroups:
+  - ''
+  resources:
+  - podtemplates
+  resourceNames:
+  - openwebui-image-references
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: openwebui-pre
+  labels:
+    openwebui.example/stage: pre
+    app.kubernetes.io/part-of: openwebui
+subjects:
+- kind: ServiceAccount
+  name: openwebui-pre
+  namespace: openwebui
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: openwebui-pre
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: openwebui-pre-openwebui
+  labels:
+    openwebui.example/stage: shared
+    app.kubernetes.io/part-of: openwebui
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - nodes
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - storage.k8s.io
+  resources:
+  - storageclasses
+  verbs:
+  - get
+- apiGroups:
+  - networking.k8s.io
+  resources:
+  - ingressclasses
+  verbs:
+  - get
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  - daemonsets
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - ''
+  resources:
+  - services
+  verbs:
+  - get
+- apiGroups:
+  - discovery.k8s.io
+  resources:
+  - endpointslices
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - apiextensions.k8s.io
+  resources:
+  - customresourcedefinitions
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: openwebui-pre-openwebui
+  labels:
+    openwebui.example/stage: shared
+    app.kubernetes.io/part-of: openwebui
+subjects:
+- kind: ServiceAccount
+  name: openwebui-pre
+  namespace: openwebui
+- kind: ServiceAccount
+  name: openwebui-post
+  namespace: openwebui
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: openwebui-pre-openwebui
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: openwebui-pre-check
+  labels:
+    openwebui.example/stage: pre
+    app.kubernetes.io/part-of: openwebui
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 2400
+  template:
+    metadata:
+      labels:
+        app: openwebui-pre-check
+    spec:
+      serviceAccountName: openwebui-pre
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: pre
+        image: openwebui-validation-image
+        command:
+        - python
+        - /ha/check.py
+        - pre
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        envFrom:
+        - secretRef:
+            name: openwebui-config
+        - configMapRef:
+            name: openwebui-settings
+        env:
+        - name: PYTHONPATH
+          value: /app/backend
+        - name: HOME
+          value: /runtime
+        - name: STATIC_DIR
+          value: /runtime/static
+        - name: ENABLE_DB_MIGRATIONS
+          value: 'False'
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        volumeMounts:
+        - name: scripts
+          mountPath: /ha
+          readOnly: true
+        - name: runtime
+          mountPath: /runtime
+        - name: data
+          mountPath: /app/backend/data
+        - name: trust
+          mountPath: /trust
+          readOnly: true
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            memory: 3Gi
+      volumes:
+      - name: scripts
+        configMap:
+          name: openwebui-scripts
+      - name: runtime
+        emptyDir: {}
+      - name: data
+        emptyDir: {}
+      - name: trust
+        configMap:
+          name: openwebui-trust

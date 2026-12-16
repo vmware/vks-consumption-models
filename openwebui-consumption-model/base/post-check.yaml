@@ -1,0 +1,161 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: openwebui-post
+  labels:
+    openwebui.example/stage: post
+    app.kubernetes.io/part-of: openwebui
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: openwebui-post
+  labels:
+    openwebui.example/stage: post
+    app.kubernetes.io/part-of: openwebui
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - pods
+  - services
+  - persistentvolumeclaims
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - ''
+  resources:
+  - pods/exec
+  verbs:
+  - get
+  - create
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  - statefulsets
+  verbs:
+  - get
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - get
+- apiGroups:
+  - discovery.k8s.io
+  resources:
+  - endpointslices
+  verbs:
+  - list
+- apiGroups:
+  - networking.k8s.io
+  resources:
+  - ingresses
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: openwebui-post
+  labels:
+    openwebui.example/stage: post
+    app.kubernetes.io/part-of: openwebui
+subjects:
+- kind: ServiceAccount
+  name: openwebui-post
+  namespace: openwebui
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: openwebui-post
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: openwebui-post-check
+  labels:
+    openwebui.example/stage: post
+    app.kubernetes.io/part-of: openwebui
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 2400
+  template:
+    metadata:
+      labels:
+        app: openwebui-post-check
+    spec:
+      serviceAccountName: openwebui-post
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: post
+        image: openwebui-image
+        command:
+        - python
+        - /ha/check.py
+        - post
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        envFrom:
+        - secretRef:
+            name: openwebui-config
+        - configMapRef:
+            name: openwebui-settings
+        env:
+        - name: PYTHONPATH
+          value: /app/backend
+        - name: HOME
+          value: /runtime
+        - name: STATIC_DIR
+          value: /runtime/static
+        - name: ENABLE_DB_MIGRATIONS
+          value: 'False'
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        volumeMounts:
+        - name: scripts
+          mountPath: /ha
+          readOnly: true
+        - name: runtime
+          mountPath: /runtime
+        - name: data
+          mountPath: /app/backend/data
+        - name: trust
+          mountPath: /trust
+          readOnly: true
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            memory: 3Gi
+      volumes:
+      - name: scripts
+        configMap:
+          name: openwebui-scripts
+      - name: runtime
+        emptyDir: {}
+      - name: data
+        emptyDir: {}
+      - name: trust
+        configMap:
+          name: openwebui-trust
